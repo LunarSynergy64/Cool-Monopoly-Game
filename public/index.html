@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>Property Trader — Prototype</title>
+<title>Monopoly — Prototype</title>
 <style>
   /* ============================================================
      BASIC LAYOUT
@@ -351,9 +351,31 @@
 </head>
 <body>
 
-<div id="joinScreen" style="position:fixed; inset:0; background:#1b1f24; display:flex; align-items:center; justify-content:center; z-index:2000;">
+<!-- Landing screen — the first thing anyone sees when the site loads.
+     Lets you pick which game to play before ever touching the Monopoly
+     join/create form. Only Monopoly is wired up today; Flip 7 is a
+     placeholder for a future game and intentionally does nothing when
+     clicked yet. Skipped entirely for a returning tab with a stored
+     session — attemptAutoRejoin() below reconnects it straight into its
+     game instead of showing this. -->
+<div id="gameSelectScreen" style="display:none; position:fixed; inset:0; background:#1b1f24; align-items:center; justify-content:center; z-index:2100;">
   <div style="background:#242a31; border-radius:10px; padding:28px; width:320px; max-width:90vw;">
-    <h1 style="font-size:20px; margin:0 0 4px;">Property Trader</h1>
+    <h1 style="font-size:20px; margin:0 0 4px;">Choose a Game</h1>
+    <p style="color:#9aa4af; font-size:12.5px; margin:0 0 18px;">Pick what you want to play.</p>
+    <button onclick="selectGame('monopoly')" style="width:100%; padding:14px; margin-bottom:10px; background:#4c8bf5; color:#fff; border:none; border-radius:6px; font-weight:700; font-size:14px; cursor:pointer; text-align:left;">
+      🎩 Monopoly
+      <div style="font-weight:400; font-size:11.5px; color:#e4ecfd; margin-top:2px;">Trade properties, build houses, bankrupt your friends.</div>
+    </button>
+    <button onclick="selectGame('flip7')" style="width:100%; padding:14px; background:#4c8bf5; color:#fff; border:none; border-radius:6px; font-weight:700; font-size:14px; cursor:pointer; text-align:left;">
+      🎲 Flip 7
+      <div style="font-weight:400; font-size:11.5px; color:#e4ecfd; margin-top:2px;">Hit or stay — don't draw a number twice.</div>
+    </button>
+  </div>
+</div>
+
+<div id="joinScreen" style="position:fixed; inset:0; background:#1b1f24; display:none; align-items:center; justify-content:center; z-index:2000;">
+  <div style="background:#242a31; border-radius:10px; padding:28px; width:320px; max-width:90vw;">
+    <h1 style="font-size:20px; margin:0 0 4px;">Monopoly</h1>
     <p style="color:#9aa4af; font-size:12.5px; margin:0 0 18px;">Join a friend's game, or leave the room code blank to start a new one.</p>
     <label style="font-size:12px; color:#9aa4af;">Your name</label>
     <input id="playerNameInput" type="text" placeholder="e.g. Sam" style="width:100%; padding:8px; margin:4px 0 12px; border-radius:5px; border:1px solid #444; background:#1b1f24; color:#fff; box-sizing:border-box;">
@@ -427,6 +449,34 @@
     </div>
     <button onclick="joinGame()" style="width:100%; padding:10px; background:#4c8bf5; color:#fff; border:none; border-radius:6px; font-weight:700; font-size:14px; cursor:pointer;">Join / Create Game</button>
     <div id="joinError" style="color:#e2543c; font-size:12px; margin-top:10px;"></div>
+    <button onclick="backToGameSelect()" style="width:100%; padding:8px; margin-top:10px; background:#2c333b; color:#9aa4af; border:1px solid #444; border-radius:6px; font-size:12.5px; cursor:pointer;">← Change game</button>
+  </div>
+</div>
+
+<!-- Flip 7's own join/create form — same room-code-and-name infrastructure
+     as Monopoly's #joinScreen, just without the piece/ruleset bits Flip 7
+     doesn't have yet. -->
+<div id="flip7JoinScreen" style="position:fixed; inset:0; background:#1b1f24; display:none; align-items:center; justify-content:center; z-index:2000;">
+  <div style="background:#242a31; border-radius:10px; padding:28px; width:320px; max-width:90vw;">
+    <h1 style="font-size:20px; margin:0 0 4px;">Flip 7</h1>
+    <p style="color:#9aa4af; font-size:12.5px; margin:0 0 18px;">Join a friend's game, or leave the room code blank to start a new one.</p>
+    <label style="font-size:12px; color:#9aa4af;">Your name</label>
+    <input id="flip7PlayerNameInput" type="text" placeholder="e.g. Sam" style="width:100%; padding:8px; margin:4px 0 12px; border-radius:5px; border:1px solid #444; background:#1b1f24; color:#fff; box-sizing:border-box;">
+    <label style="font-size:12px; color:#9aa4af;">Room code (leave blank to create a new game)</label>
+    <input id="flip7RoomCodeInput" type="text" placeholder="e.g. ABCD" style="width:100%; padding:8px; margin:4px 0 12px; border-radius:5px; border:1px solid #444; background:#1b1f24; color:#fff; box-sizing:border-box; text-transform:uppercase;">
+    <label style="font-size:12px; color:#9aa4af;">Players in this game (only matters when creating)</label>
+    <select id="flip7NumPlayersSelect" style="width:100%; padding:8px; margin:4px 0 16px; border-radius:5px; border:1px solid #444; background:#1b1f24; color:#fff; box-sizing:border-box;">
+      <option value="2">2</option>
+      <option value="3" selected>3</option>
+      <option value="4">4</option>
+      <option value="5">5</option>
+      <option value="6">6</option>
+      <option value="7">7</option>
+      <option value="8">8</option>
+    </select>
+    <button onclick="joinFlip7Game()" style="width:100%; padding:10px; background:#4c8bf5; color:#fff; border:none; border-radius:6px; font-weight:700; font-size:14px; cursor:pointer;">Join / Create Game</button>
+    <div id="flip7JoinError" style="color:#e2543c; font-size:12px; margin-top:10px;"></div>
+    <button onclick="backToGameSelect()" style="width:100%; padding:8px; margin-top:10px; background:#2c333b; color:#9aa4af; border:1px solid #444; border-radius:6px; font-size:12.5px; cursor:pointer;">← Change game</button>
   </div>
 </div>
 
@@ -465,32 +515,61 @@
 
 <div id="roomBanner" style="display:none; position:fixed; top:8px; left:12px; background:#242a31; padding:6px 12px; border-radius:6px; font-size:12px; color:#9aa4af; z-index:1500;"></div>
 
-<h1>Property Trader</h1>
-<p class="subtitle" id="gameSubtitle">Base rules, plus your custom cards. Share your room code with friends to play together.</p>
-<button onclick="openSettings()" style="position:fixed; top:14px; right:14px; z-index:900; background:#2c333b; color:#9aa4af; border:1px solid #444; border-radius:6px; padding:6px 10px; font-size:12px; cursor:pointer;">⚙️ Settings</button>
-<button id="pauseToggleBtn" class="pause-exempt" onclick="requestPauseGame()" style="display:none; position:fixed; top:14px; right:96px; z-index:900; background:#2c333b; color:#9aa4af; border:1px solid #444; border-radius:6px; padding:6px 10px; font-size:12px; cursor:pointer;">⏸️ Pause</button>
+<!-- Monopoly's whole in-game screen, wrapped so socket.on('state', ...)
+     can hide it in one shot for a Flip 7 room (see #flip7Screen below)
+     instead of touching every element inside individually. -->
+<div id="monopolyGameScreen">
+  <h1>Monopoly</h1>
+  <p class="subtitle" id="gameSubtitle">Base rules, plus your custom cards. Share your room code with friends to play together.</p>
+  <button onclick="openSettings()" style="position:fixed; top:14px; right:14px; z-index:900; background:#2c333b; color:#9aa4af; border:1px solid #444; border-radius:6px; padding:6px 10px; font-size:12px; cursor:pointer;">⚙️ Settings</button>
+  <button id="pauseToggleBtn" class="pause-exempt" onclick="requestPauseGame()" style="display:none; position:fixed; top:14px; right:96px; z-index:900; background:#2c333b; color:#9aa4af; border:1px solid #444; border-radius:6px; padding:6px 10px; font-size:12px; cursor:pointer;">⏸️ Pause</button>
 
-<div id="pauseBanner" class="pause-exempt" style="display:none; position:fixed; top:0; left:0; right:0; z-index:2000; background:#3a2e14; border-bottom:2px solid #c9932f; color:#f0d9a8; padding:10px 16px; text-align:center; font-size:13px;"></div>
+  <div id="pauseBanner" class="pause-exempt" style="display:none; position:fixed; top:0; left:0; right:0; z-index:2000; background:#3a2e14; border-bottom:2px solid #c9932f; color:#f0d9a8; padding:10px 16px; text-align:center; font-size:13px;"></div>
 
-<div style="margin-bottom:8px;">
-  <button id="boardSizeToggleBtn" onclick="toggleBoardSize()" style="background:#2c333b; color:#9aa4af; border:1px solid #444; border-radius:6px; padding:6px 10px; font-size:12px; cursor:pointer;">🔍 Enlarge Board</button>
-</div>
-
-<div class="layout">
-  <div class="board" id="board">
-    <div class="center" id="center"></div>
+  <div style="margin-bottom:8px;">
+    <button id="boardSizeToggleBtn" onclick="toggleBoardSize()" style="background:#2c333b; color:#9aa4af; border:1px solid #444; border-radius:6px; padding:6px 10px; font-size:12px; cursor:pointer;">🔍 Enlarge Board</button>
   </div>
 
-  <div class="sidebar-col" id="sidebarLeft"></div>
-  <div class="sidebar-col" id="sidebarRight"></div>
+  <div class="layout">
+    <div class="board" id="board">
+      <div class="center" id="center"></div>
+    </div>
+
+    <div class="sidebar-col" id="sidebarLeft"></div>
+    <div class="sidebar-col" id="sidebarRight"></div>
+  </div>
+
+  <div class="properties-section">
+    <div class="card-header" onclick="toggleCollapse('propertyList')" style="margin-bottom:10px;">
+      <h2>My Properties</h2>
+      <span class="collapse-arrow" id="arrow-propertyList">▾</span>
+    </div>
+    <div class="collapsible" id="propertyList"></div>
+  </div>
 </div>
 
-<div class="properties-section">
-  <div class="card-header" onclick="toggleCollapse('propertyList')" style="margin-bottom:10px;">
-    <h2>My Properties</h2>
-    <span class="collapse-arrow" id="arrow-propertyList">▾</span>
+<!-- Flip 7's in-game screen — populated by renderFlip7State(), driven by
+     the same 'state' broadcasts as Monopoly (see socket.on('state', ...)
+     below, which branches on s.gameType before either screen ever
+     touches the DOM). Hidden by default; toggled alongside
+     #monopolyGameScreen so exactly one of the two is ever visible. -->
+<div id="flip7Screen" style="display:none;">
+  <h1>Flip 7</h1>
+  <p class="subtitle">Hit or stay on your turn. Draw a number you already have and you bust for zero — stay and your round score locks in. First to 200 points wins.</p>
+  <button onclick="openFlip7Settings()" style="position:fixed; top:14px; right:14px; z-index:900; background:#2c333b; color:#9aa4af; border:1px solid #444; border-radius:6px; padding:6px 10px; font-size:12px; cursor:pointer;">⚙️ Settings</button>
+
+  <div id="flip7DeckCount" style="max-width:480px; margin:0 auto 10px; text-align:center; font-size:12px; color:#9aa4af;"></div>
+  <div id="flip7TurnBox" style="max-width:480px; margin:0 auto 16px; background:var(--panel); border-radius:8px; padding:18px; text-align:center;"></div>
+
+  <div id="flip7Players" style="max-width:640px; margin:0 auto 16px; display:flex; flex-direction:column; gap:8px;"></div>
+
+  <div class="properties-section" style="max-width:640px; margin:20px auto 0;">
+    <div class="card-header" onclick="toggleCollapse('flip7Log')" style="margin-bottom:10px;">
+      <h2>Log</h2>
+      <span class="collapse-arrow" id="arrow-flip7Log">▾</span>
+    </div>
+    <div class="collapsible log" id="flip7Log"></div>
   </div>
-  <div class="collapsible" id="propertyList"></div>
 </div>
 
 <script src="/socket.io/socket.io.js"></script>
@@ -2938,6 +3017,26 @@ function setPanelPlacement(panelId, value){
   if(state) render();
 }
 
+// Flip 7's own Settings — deliberately just the voice-line slider, not
+// the full openSettings() modal above (move sound and Customize Layout
+// are Monopoly-only concepts, board/panel-specific). Reuses the exact
+// same voiceVolume/setVoiceVolume/playVoiceLine and 'your-turn' clips
+// as Monopoly — same shared page, same audio files, same localStorage
+// key — so a volume change here also applies there and vice versa,
+// which is correct: it's one setting for one set of voice clips.
+function openFlip7Settings(){
+  let html = '<div class="detail-title">Settings</div>';
+  html += '<div class="detail-desc">🗣️ Voice lines — announces "it\'s your turn" at the start of your turn. 0 turns it off. Saved to this browser only.</div>';
+  html += `
+    <div class="layout-setting-row">
+      <span>Volume</span>
+      <input type="range" min="0" max="100" value="${Math.round(voiceVolume*100)}"
+             oninput="setVoiceVolume(this.value)" onchange="playVoiceLine('your-turn')" style="width:140px;">
+    </div>`;
+  html += '<button class="buy" style="width:100%; margin-top:12px;" onclick="closeDetailModal()">Done</button>';
+  openDetailModal(html);
+}
+
 buildLayout();
 
 // Every client-side debug log goes through this so devtools shows a
@@ -3015,8 +3114,11 @@ socket.emit = function(event, ...emitArgs){
 // joining as a new player) — they all respond with the same shape.
 // ============================================================
 const SESSION_KEY = 'propertyTraderSession';
-function saveSession(playerId, roomCode, reconnectToken){
-  try{ sessionStorage.setItem(SESSION_KEY, JSON.stringify({playerId, roomCode, reconnectToken})); } catch(e){}
+// gameType is stored alongside the reconnect info so a failed rejoin (see
+// 'rejoinFailed' below) knows which join form to fall back to — Monopoly
+// and Flip 7 each have their own.
+function saveSession(playerId, roomCode, reconnectToken, gameType){
+  try{ sessionStorage.setItem(SESSION_KEY, JSON.stringify({playerId, roomCode, reconnectToken, gameType})); } catch(e){}
 }
 function loadSession(){
   try{ return JSON.parse(sessionStorage.getItem(SESSION_KEY)); } catch(e){ return null; }
@@ -3025,19 +3127,44 @@ function clearSession(){
   try{ sessionStorage.removeItem(SESSION_KEY); } catch(e){}
 }
 
-// Attempted once, immediately — before the join screen would otherwise
-// show. If nothing's stored, or the attempt fails, showJoinScreen()
-// falls back to the normal join form (with an error message on failure).
+// Attempted once, immediately — before any screen would otherwise show.
+// If nothing's stored, or the attempt fails, showJoinScreen()/
+// showFlip7JoinScreen() falls back to the right game's join form (with an
+// error message on failure). If there's no session to try, the
+// game-select screen is shown instead so a fresh visitor picks a game
+// before ever seeing either join form.
 (function attemptAutoRejoin(){
   const session = loadSession();
-  if(!session || !session.roomCode || session.playerId == null || !session.reconnectToken) return;
-  document.getElementById('joinScreen').style.display = 'none';
+  if(!session || !session.roomCode || session.playerId == null || !session.reconnectToken){
+    document.getElementById('gameSelectScreen').style.display = 'flex';
+    return;
+  }
   socket.emit('rejoin', session);
 })();
+
+function selectGame(gameId){
+  document.getElementById('gameSelectScreen').style.display = 'none';
+  if(gameId === 'flip7'){
+    showFlip7JoinScreen();
+  } else {
+    showJoinScreen();
+  }
+}
+
+function backToGameSelect(){
+  document.getElementById('joinScreen').style.display = 'none';
+  document.getElementById('flip7JoinScreen').style.display = 'none';
+  document.getElementById('gameSelectScreen').style.display = 'flex';
+}
 
 function showJoinScreen(message){
   document.getElementById('joinScreen').style.display = 'flex';
   document.getElementById('joinError').textContent = message || '';
+}
+
+function showFlip7JoinScreen(message){
+  document.getElementById('flip7JoinScreen').style.display = 'flex';
+  document.getElementById('flip7JoinError').textContent = message || '';
 }
 
 // ============================================================
@@ -3489,7 +3616,15 @@ function joinGame(){
   const roomCode = (document.getElementById('roomCodeInput').value || '').trim().toUpperCase();
   const numPlayers = parseInt(document.getElementById('numPlayersSelect').value);
   document.getElementById('joinError').textContent = '';
-  socket.emit('joinRoom', { name, roomCode: roomCode || null, numPlayers, ruleset: collectRulesetFromUI() });
+  socket.emit('joinRoom', { name, roomCode: roomCode || null, numPlayers, ruleset: collectRulesetFromUI(), gameType: 'monopoly' });
+}
+
+function joinFlip7Game(){
+  const name = (document.getElementById('flip7PlayerNameInput').value || '').trim() || 'Player';
+  const roomCode = (document.getElementById('flip7RoomCodeInput').value || '').trim().toUpperCase();
+  const numPlayers = parseInt(document.getElementById('flip7NumPlayersSelect').value);
+  document.getElementById('flip7JoinError').textContent = '';
+  socket.emit('joinRoom', { name, roomCode: roomCode || null, numPlayers, gameType: 'flip7' });
 }
 
 // ============================================================
@@ -3567,11 +3702,12 @@ function cancelLiveJoin(){
   showJoinScreen();
 }
 
-socket.on('joined', ({ playerId, roomCode, reconnectToken }) => {
+socket.on('joined', ({ playerId, roomCode, reconnectToken, gameType }) => {
   myPlayerId = playerId;
   myRoomCode = roomCode;
-  saveSession(playerId, roomCode, reconnectToken);
+  saveSession(playerId, roomCode, reconnectToken, gameType);
   document.getElementById('joinScreen').style.display = 'none';
+  document.getElementById('flip7JoinScreen').style.display = 'none';
   document.getElementById('liveJoinScreen').style.display = 'none';
   const banner = document.getElementById('roomBanner');
   banner.style.display = 'block';
@@ -3580,11 +3716,17 @@ socket.on('joined', ({ playerId, roomCode, reconnectToken }) => {
 
 // A stored session (see attemptAutoRejoin above) turned out to be no
 // good — room's gone, or the token didn't match. Give up on it and show
-// the normal join form instead of leaving the page stuck blank.
+// the right game's join form instead of leaving the page stuck blank —
+// read the gameType before clearSession() wipes it.
 socket.on('rejoinFailed', (msg) => {
   clientLog('SOCKET', 'rejoin failed:', msg);
+  const failedSession = loadSession();
   clearSession();
-  showJoinScreen(msg);
+  if(failedSession && failedSession.gameType === 'flip7'){
+    showFlip7JoinScreen(msg);
+  } else {
+    showJoinScreen(msg);
+  }
 });
 
 // Sent instead of a flat "already started" error when a room code
@@ -3604,6 +3746,8 @@ socket.on('errorMsg', (msg) => {
   clientLog('REJECTED', msg);
   const el = document.getElementById('joinError');
   if(el) el.textContent = msg;
+  const flip7El = document.getElementById('flip7JoinError');
+  if(flip7El) flip7El.textContent = msg;
   const liveEl = document.getElementById('liveJoinError');
   if(liveEl) liveEl.textContent = msg;
 });
@@ -3621,25 +3765,27 @@ socket.on('lobbyState', (l) => {
   clientLog('LOBBY <', l.players.length+'/'+l.numPlayers+' players', 'ready='+l.players.filter(p=>p.ready).length);
   lobby = l;
   document.getElementById('joinScreen').style.display = 'none';
+  document.getElementById('flip7JoinScreen').style.display = 'none';
   document.getElementById('lobbyScreen').style.display = 'block';
   renderLobbyScreen();
 });
 
 function renderLobbyScreen(){
+  const isFlip7 = lobby.gameType === 'flip7';
   document.getElementById('lobbyRoomCodeLine').textContent =
     'Room ' + myRoomCode + ' — share this code with friends. Waiting for ' + lobby.numPlayers + ' player(s).';
 
   const listEl = document.getElementById('lobbyPlayerList');
   listEl.innerHTML = lobby.players.map(p=>{
-    const pieceDef = PIECE_DEFS.find(pd=>pd.id===p.piece);
+    const pieceDef = !isFlip7 && PIECE_DEFS.find(pd=>pd.id===p.piece);
     const pieceLabel = pieceDef ? pieceDef.name : 'No piece chosen yet';
     return `<div style="display:flex; align-items:center; gap:10px; padding:8px 0; border-bottom:1px solid #333;">
-      <div style="width:36px; height:36px; border-radius:6px; background:#1b1f24; display:flex; align-items:center; justify-content:center; overflow:hidden; flex-shrink:0;">
+      ${isFlip7 ? '' : `<div style="width:36px; height:36px; border-radius:6px; background:#1b1f24; display:flex; align-items:center; justify-content:center; overflow:hidden; flex-shrink:0;">
         ${pieceDef ? `<img src="${pieceDef.image}" style="width:100%;height:100%;object-fit:contain;" onerror="this.style.display='none'">` : ''}
-      </div>
+      </div>`}
       <div style="flex:1;">
         <div style="font-weight:700; font-size:13px;">${p.name}${p.id===myPlayerId?' (you)':''}${p.id===lobby.hostId?' 👑':''}${p.disconnected?' (disconnected)':''}</div>
-        <div style="font-size:11px; color:#9aa4af;">${pieceLabel}</div>
+        ${isFlip7 ? '' : `<div style="font-size:11px; color:#9aa4af;">${pieceLabel}</div>`}
       </div>
       <div style="font-size:12px; font-weight:700; color:${p.ready?'#4cae6c':'#9aa4af'};">${p.ready?'✅ Ready':'⏳ Not ready'}</div>
     </div>`;
@@ -3650,7 +3796,7 @@ function renderLobbyScreen(){
   const me = lobby.players.find(p=>p.id===myPlayerId);
   const takenPieces = new Set(lobby.players.map(p=>p.piece).filter(Boolean));
   const pieceSection = document.getElementById('lobbyPieceSection');
-  if(me){
+  if(!isFlip7 && me){
     const available = PIECE_DEFS.filter(pd => !takenPieces.has(pd.id) || pd.id===me.piece);
     pieceSection.innerHTML = `
       <div style="font-size:12.5px; font-weight:700; margin-bottom:8px;">Choose your piece:</div>
@@ -3698,6 +3844,7 @@ function startGameFromLobby(){ socket.emit('lobbyStartGame'); }
 // 'leaveRoom' in server.js), and clears the saved session so a later
 // reload doesn't try to silently rejoin the room you just left.
 function leaveLobby(){
+  const wasFlip7 = lobby && lobby.gameType === 'flip7';
   socket.emit('leaveRoom');
   clearSession();
   lobby = null;
@@ -3705,10 +3852,246 @@ function leaveLobby(){
   myRoomCode = null;
   document.getElementById('lobbyScreen').style.display = 'none';
   document.getElementById('roomBanner').style.display = 'none';
-  showJoinScreen();
+  if(wasFlip7) showFlip7JoinScreen(); else showJoinScreen();
+}
+
+// ============================================================
+// Flip 7 — in-game rendering. Driven entirely by 'state' broadcasts (see
+// socket.on('state', ...) below, which routes here instead of the
+// Monopoly render path whenever s.gameType === 'flip7') — there's no
+// separate sync()/render() split like Monopoly's client-side GL mirror,
+// since Flip 7's whole state already comes straight from the server.
+// ============================================================
+
+// One little "card" chip — a number card renders as its value, a
+// modifier renders as "+N" or "xN" in gold, and an action card (only
+// Second Chance ever actually sits in a hand — Freeze/Flip Three
+// resolve and discard immediately, see flip7-logic.js) renders as its
+// icon in blue, so each card type is visually distinct at a glance.
+const FLIP7_ACTION_LABELS = { freeze: '❄️', flipThree: '🔀3', secondChance: '🛡️' };
+
+// Filename for a card's optional texture — see textures/flip7/ (the
+// online build's copy lives at public/textures/flip7/, same
+// master-plus-public split as cards/properties/pieces). Deliberately
+// NOT the project's usual <num>-<slug>.png convention: matches the
+// card's own value/symbol exactly (1.png, +2.png, x2.png,
+// secondchance.png), per the owner.
+function flip7TextureFilename(card){
+  if(card.type === 'number') return card.value + '.png';
+  if(card.type === 'modifier') return (card.kind === 'mult' ? 'x' : '+') + card.value + '.png';
+  return card.kind.toLowerCase() + '.png'; // freeze.png, flipthree.png, secondchance.png
+}
+
+// Every texture filename that could ever exist, so they can all be
+// probed once up front (see preloadFlip7Textures) instead of per-chip.
+const FLIP7_ALL_TEXTURE_FILENAMES = [
+  ...Array.from({length: 13}, (_, n) => n + '.png'), // 0.png .. 12.png
+  '+2.png','+4.png','+6.png','+8.png','+10.png','x2.png',
+  'freeze.png','flipthree.png','secondchance.png',
+];
+
+// filename -> true (confirmed loaded) | false (confirmed missing) |
+// undefined (not checked yet, treated as "assume missing" so the
+// number/symbol label still shows until proven otherwise). Once a
+// texture is confirmed loaded, flip7CardChipHtml omits the text label
+// entirely — the owner's actual card art already has the value drawn
+// on it, so overlaying "5" on top of a finished "5" card would be
+// redundant. A file that hasn't been drawn yet keeps showing the
+// plain colored box + text exactly as before; nothing needs to change
+// in code as art gets added over time.
+const flip7TextureCache = {};
+let flip7TexturesPreloadStarted = false;
+function preloadFlip7Textures(onAnyResolved){
+  if(flip7TexturesPreloadStarted) return;
+  flip7TexturesPreloadStarted = true;
+  FLIP7_ALL_TEXTURE_FILENAMES.forEach(filename => {
+    const img = new Image();
+    img.onload = () => { flip7TextureCache[filename] = true; onAnyResolved(); };
+    img.onerror = () => { flip7TextureCache[filename] = false; };
+    img.src = 'textures/flip7/' + filename;
+  });
+}
+
+// A crossed-out card (a used Second Chance, or the duplicate number it
+// cancelled — see flip7-logic.js's drawCardFor) stays visible in the
+// hand instead of just vanishing, struck through with a diagonal red
+// line so it reads as "used" at a glance. Built as an extra
+// background-image layer (comma-joined with the texture/color layer,
+// not a separate background-image declaration, which would just
+// replace it) so it draws over art or the plain fallback box alike.
+function flip7CrossOutLayer(card){
+  return card.crossedOut ? "linear-gradient(45deg, transparent calc(50% - 2px), #e2543c calc(50% - 2px), #e2543c calc(50% + 2px), transparent calc(50% + 2px)), " : '';
+}
+
+function flip7CardChipHtml(card, busted){
+  const filename = flip7TextureFilename(card);
+  const hasTexture = flip7TextureCache[filename] === true;
+  const opacity = card.crossedOut ? 'opacity:0.6;' : '';
+  const bgImage = `background-image:${flip7CrossOutLayer(card)}url('textures/flip7/${filename}'); background-size:cover; background-position:center;`;
+  if(card.type === 'action'){
+    const label = hasTexture ? '' : FLIP7_ACTION_LABELS[card.kind];
+    return `<span style="display:inline-flex; align-items:center; justify-content:center; width:52px; height:68px; margin-right:8px; background:#16202c; ${bgImage} border:1px solid #4c8bf5; border-radius:8px; font-size:24px; font-weight:700; flex-shrink:0; color:#7ba7f7; ${opacity}">${label}</span>`;
+  }
+  const isModifier = card.type === 'modifier';
+  const label = hasTexture ? '' : (card.type === 'number' ? card.value : (card.kind === 'mult' ? ('x'+card.value) : ('+'+card.value)));
+  const bg = busted ? '#3a2323' : (isModifier ? '#2c2410' : '#1b1f24');
+  const border = isModifier ? '#e2b13c' : '#444';
+  const color = isModifier ? '#e2b13c' : '#fff';
+  return `<span style="display:inline-flex; align-items:center; justify-content:center; width:52px; height:68px; margin-right:8px; background:${bg}; ${bgImage} border:1px solid ${border}; border-radius:8px; font-size:26px; font-weight:700; flex-shrink:0; color:${color}; text-shadow:0 1px 2px rgba(0,0,0,0.8); ${opacity}">${label}</span>`;
+}
+
+// Human-readable bits for the pending-action choice panel — one entry
+// per state.pendingAction.kind.
+const FLIP7_PENDING_ACTION_INFO = {
+  freeze: { icon: '❄️', prompt: 'must choose who to freeze', verb: 'Freeze' },
+  flipThree: { icon: '🔀', prompt: 'must choose who flips three cards', verb: 'Flip' },
+  secondChanceGiveaway: { icon: '🛡️', prompt: 'must give the extra Second Chance to someone', verb: 'Give it to' },
+};
+
+// Tracks state.current across broadcasts purely so socket.on('state', ...)
+// can tell "just became your turn" from "still your turn" / "was never
+// your turn" — see the 'your-turn' voice-line trigger there. Starts
+// null so the very first state this tab sees (a fresh join or a
+// reconnect landing mid-turn) never announces on its own.
+let flip7PrevCurrent = null;
+
+// Latest state this tab has seen — used only so preloadFlip7Textures'
+// callback can re-render with fresh data once a texture confirms
+// loaded, whichever broadcast that happens to land after.
+let flip7LastState = null;
+
+function renderFlip7State(s){
+  flip7LastState = s;
+  document.getElementById('monopolyGameScreen').style.display = 'none';
+  document.getElementById('flip7Screen').style.display = 'block';
+  preloadFlip7Textures(() => { if(flip7LastState) renderFlip7State(flip7LastState); });
+
+  const me = s.players[myPlayerId];
+  const isMyTurn = s.phase === 'round' && s.current === myPlayerId;
+
+  const deckCountEl = document.getElementById('flip7DeckCount');
+  deckCountEl.textContent = '🂠 ' + s.deck.length + ' card' + (s.deck.length===1?'':'s') + ' left in the deck'
+    + (s.discardPile.length ? ' (' + s.discardPile.length + ' discarded, reshuffled in once the deck runs out)' : '');
+
+  const turnBox = document.getElementById('flip7TurnBox');
+  if(s.phase === 'gameOver'){
+    const winnerNames = s.winners.map(id => s.players[id].name);
+    const winnerScore = s.players[s.winners[0]].totalScore;
+    turnBox.innerHTML = `
+      <div style="font-size:20px; font-weight:700; margin-bottom:6px;">🏆 Game Over!</div>
+      <div style="font-size:14px; color:var(--accent);">${winnerNames.join(' and ')} ${winnerNames.length===1?'wins':'tie for the win'} with ${winnerScore} points!</div>
+    `;
+  } else if(s.pendingAction){
+    // An action card needs a target — whoever drew/is-flipping it
+    // (pendingAction.by) decides, which during a Flip Three chain is
+    // NOT necessarily whoever s.current is (see flip7-logic.js).
+    const pa = s.pendingAction;
+    const info = FLIP7_PENDING_ACTION_INFO[pa.kind];
+    const decider = s.players[pa.by];
+    if(pa.by === myPlayerId){
+      turnBox.innerHTML = `
+        <div style="font-size:15px; font-weight:700; margin-bottom:10px; color:var(--accent);">${info.icon} You ${info.prompt}</div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px; justify-content:center;">
+          ${pa.options.map(id => `<button onclick="chooseFlip7ActionTarget('${pa.kind}', ${id})" style="padding:8px 16px; background:#4c8bf5; color:#fff; border:none; border-radius:6px; font-weight:700; font-size:13px; cursor:pointer;">${info.verb} ${s.players[id].name}${id===myPlayerId?' (you)':''}</button>`).join('')}
+        </div>
+      `;
+    } else {
+      turnBox.innerHTML = `<div style="font-size:14px; color:#9aa4af;">${info.icon} Waiting on <span style="color:#fff; font-weight:700;">${decider ? decider.name : '…'}</span> — ${info.prompt}…</div>`;
+    }
+  } else if(s.phase === 'roundOver'){
+    turnBox.innerHTML = `
+      <div style="font-size:16px; font-weight:700; margin-bottom:10px;">Round ${s.roundNumber} is over!</div>
+      <button onclick="startNextRoundFlip7()" style="padding:10px 20px; background:#4c8bf5; color:#fff; border:none; border-radius:6px; font-weight:700; font-size:14px; cursor:pointer;">▶️ Start Next Round</button>
+    `;
+  } else if(isMyTurn){
+    turnBox.innerHTML = `
+      <div style="font-size:15px; font-weight:700; margin-bottom:4px; color:var(--accent);">Your turn</div>
+      <div style="font-size:12.5px; color:#9aa4af; margin-bottom:12px;">Current round score: ${me ? me.roundScore : 0}</div>
+      <div style="display:flex; gap:10px; justify-content:center;">
+        <button onclick="hitFlip7()" style="padding:10px 24px; background:#4cae6c; color:#fff; border:none; border-radius:6px; font-weight:700; font-size:14px; cursor:pointer;">🎴 Hit</button>
+        <button onclick="stayFlip7()" style="padding:10px 24px; background:#2c333b; color:#fff; border:1px solid #444; border-radius:6px; font-weight:700; font-size:14px; cursor:pointer;">✋ Stay</button>
+      </div>
+    `;
+  } else {
+    const current = s.players[s.current];
+    turnBox.innerHTML = `<div style="font-size:14px; color:#9aa4af;">Waiting on <span style="color:#fff; font-weight:700;">${current ? current.name : '…'}</span>…</div>`;
+  }
+
+  // Listed in turn order (state.turnOrder), not raw join order — so the
+  // list reads top-to-bottom the same way turns actually advance,
+  // instead of "player 1, player 2, player 3..." while turns jump
+  // around unpredictably underneath that fixed display order. Once the
+  // game's over, turn order no longer means anything — sorted by
+  // totalScore descending instead, so it reads as final standings.
+  const playersEl = document.getElementById('flip7Players');
+  const flip7PlayerOrder = s.phase === 'gameOver'
+    ? s.players.slice().sort((a,b) => b.totalScore - a.totalScore)
+    : s.turnOrder.map(id => s.players[id]);
+  playersEl.innerHTML = flip7PlayerOrder.map(p=>{
+    const isTurn = s.phase === 'round' && s.current === p.id;
+    const isWinner = s.phase === 'gameOver' && s.winners.includes(p.id);
+    const statusLabel = p.busted ? 'Busted' : p.flippedSeven ? '🎉 Flipped 7!' : p.frozen ? '❄️ Frozen' : p.stayed ? 'Stayed' : (isTurn ? "Their turn" : 'Waiting');
+    const statusColor = p.busted ? '#e2543c' : p.flippedSeven ? '#e2b13c' : p.frozen ? '#7ba7f7' : p.stayed ? '#9aa4af' : (isTurn ? '#4cae6c' : '#777');
+    const handHtml = p.hand.length
+      ? p.hand.map(c => flip7CardChipHtml(c, p.busted)).join('')
+      : `<span style="color:#666; font-size:11.5px;">No cards yet</span>`;
+    return `<div style="display:flex; align-items:center; gap:12px; padding:10px 12px; background:var(--panel); border-radius:8px; border:2px solid ${isWinner ? 'var(--accent)' : isTurn ? '#4c8bf5' : 'transparent'};">
+      <div style="width:120px; flex-shrink:0;">
+        <div style="font-weight:700; font-size:13px;">${isWinner ? '🏆 ' : ''}${p.name}${p.id===myPlayerId?' (you)':''}${p.disconnected?' 🔌':''}</div>
+        <div style="font-size:11px; font-weight:700; color:${statusColor};">${statusLabel}</div>
+      </div>
+      <div style="flex:1; overflow-x:auto; white-space:nowrap; display:flex;">${handHtml}</div>
+      <div style="text-align:right; flex-shrink:0;">
+        <div style="font-size:15px; font-weight:700;">${p.roundScore}<span style="font-size:10px; color:#9aa4af; font-weight:400;"> round</span></div>
+        <div style="font-size:12px; color:var(--accent);">${p.totalScore}<span style="font-size:10px; color:#9aa4af;"> total</span></div>
+      </div>
+    </div>`;
+  }).join('');
+
+  const logEl = document.getElementById('flip7Log');
+  if(logEl) logEl.innerHTML = s.log.slice(-40).map(m => '<div>'+m+'</div>').join('');
+}
+
+function hitFlip7(){ socket.emit('action', {type:'hit'}); }
+function stayFlip7(){ socket.emit('action', {type:'stay'}); }
+function startNextRoundFlip7(){ socket.emit('action', {type:'startNextRound'}); }
+
+const FLIP7_PENDING_ACTION_TYPES = { freeze: 'chooseFreezeTarget', flipThree: 'chooseFlipThreeTarget', secondChanceGiveaway: 'chooseSecondChanceRecipient' };
+function chooseFlip7ActionTarget(kind, targetId){
+  socket.emit('action', { type: FLIP7_PENDING_ACTION_TYPES[kind], args: [targetId] });
 }
 
 socket.on('state', (s) => {
+  // Flip 7 has a completely separate render path (renderFlip7State) —
+  // none of the Monopoly-specific logic below (voice lines, token
+  // animation, the board/sidebar rendering) ever runs for it.
+  if(s.gameType === 'flip7'){
+    const wasLobby = !!lobby;
+    if(lobby){
+      lobby = null;
+      document.getElementById('lobbyScreen').style.display = 'none';
+    }
+    // "Your turn" cue — same rules as Monopoly's below: announced on a
+    // genuine transition to your turn (including a brand-new game's
+    // very first turn, right after leaving the lobby), never on the
+    // very first broadcast this tab happens to see otherwise (a fresh
+    // reconnect landing mid-turn shouldn't announce something that
+    // didn't just happen — flip7PrevCurrent starts null for exactly
+    // that reason).
+    if(s.phase === 'round'){
+      if(wasLobby){
+        if(s.current === myPlayerId) playVoiceLine('your-turn');
+      } else if(flip7PrevCurrent !== null && s.current === myPlayerId && flip7PrevCurrent !== myPlayerId){
+        playVoiceLine('your-turn');
+      }
+    }
+    flip7PrevCurrent = s.current;
+    renderFlip7State(s);
+    return;
+  }
+  document.getElementById('monopolyGameScreen').style.display = '';
+  document.getElementById('flip7Screen').style.display = 'none';
+
   // Verbose on purpose (every broadcast, not just notable ones) — this is
   // the exact stream needed to reconstruct a race condition after the
   // fact: per-player money/position (so a rent payment or a teleport
