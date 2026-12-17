@@ -340,7 +340,7 @@ function evaluateTrade(s, t, me){
     const sp = SPACES[pos];
     let v = baseValue(s, me, pos);
     if(setBroken(me.owned, pos)) v += (sp.price || 0) * 2.2;
-    if(setCompletes(from.owned.filter(p => !t.giveProps.includes(p)), pos)) v += (sp.price || 0) * 2.8;
+    if(setCompletes(from.owned.filter(p => !t.giveProps.includes(p)), pos)) v += (sp.price || 0) * 1.8;
     else v += partialCount(from.owned, pos) * (sp.price || 0) * 0.2;
     loss += v;
   });
@@ -380,7 +380,7 @@ function tradeProposal(c, need){
     const key = owner.id + ':' + target;
     if(mem.proposed[key] && c.s.players[me.id].turnsElapsed - mem.proposed[key] < 8) return;
     const price = SPACES[target].price;
-    const offer = Math.round(price * rnd(1.4, 2.0) / 10) * 10;
+    const offer = Math.round(price * rnd(2.6, 3.6) / 10) * 10;
     if(me.money - offer < need + t.reserve * 0.5) return;
     if(!best || offer < best.offer) best = { ownerId: owner.id, target, offer, key };
   });
