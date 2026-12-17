@@ -1150,8 +1150,11 @@ function assignGiveawayCard(cardIdx, targetPlayerId){
   log(player.name+' gave "'+c.name+'" to '+target.name+' (Giveaway).');
   if(target.id !== player.id) notify(target, player.name+' gave you a card via Giveaway — check your hand!');
 
-  if(pending.remainingPlayerIds.length === 0){
-    const lastCard = pending.cards[0];
+  // Also done once the cards run out first — the draw pile can come up short
+  // of one-per-player, and without this the leftover players could never be
+  // assigned anything and the phase never ended.
+  if(pending.remainingPlayerIds.length === 0 || pending.cards.length === 0){
+    const lastCard = pending.remainingPlayerIds.length === 0 ? pending.cards[0] : undefined;
     if(lastCard){
       player.hand.push(lastCard);
       log(player.name+' keeps the last card from Giveaway: "'+lastCard.name+'".');
@@ -1800,6 +1803,13 @@ function playCard(cardIndex){
     const drawn = [];
     activePlayers.forEach(()=>{ const c = drawFromPile(); if(c) drawn.push(c); });
     const others = activePlayers.filter(p=>p.id!==player.id);
+    if(drawn.length === 0){
+      // Draw pile already empty — nothing to hand out. Entering the
+      // distributing phase anyway left everyone stuck on a screen with no
+      // cards and no way to finish it.
+      log(player.name+' played "'+card.name+'" but the draw pile is empty — no cards to hand out.');
+      return;
+    }
     state.pendingGiveaway = { cards: drawn, remainingPlayerIds: others.map(p=>p.id) };
     state.phase = 'giveaway-distributing';
     log(player.name+' played "'+card.name+'" — drew '+drawn.length+' card(s) to hand out, one per player.');
@@ -1870,6 +1880,13 @@ function playCard(cardIndex){
     player.hand.splice(cardIndex,1);
     state.discardPile.push(card);
     player.cardsPlayedThisTurn = (player.cardsPlayedThisTurn||0) + 1;
+    if(player.hand.length === 0 && player.owned.length === 0){
+      // Nothing to reroll — the picker needs at least one card or property to
+      // submit, so entering it with an empty hand and no properties left the
+      // player stuck on a screen they could never finish.
+      log(player.name+' played "'+card.name+'" but has no cards or properties to reroll — no effect.');
+      return;
+    }
     state.pendingCardPlay = { card };
     state.phase = 'choosing-reroll-items';
     log(player.name+' is playing "'+card.name+'" — choose up to 3 cards or properties to reroll.');
@@ -3037,7 +3054,12 @@ function flipCoin(flippingPlayer, favorSide){
 // name string rather than the function itself since state gets broadcast
 // to clients as JSON, which can't carry a function reference.
 function beginLuckyDuckFlipChoice(count, resumeFnName){
-  state.pendingLuckyDuckFlip = { count, resumeFnName };
+  // prevPhase: Speed Flips (flipCoinsForBonus) doesn't set a new phase of its
+  // own after flipping — its UI just keys off pendingCardPlay.flips while the
+  // phase stays 'flipping-coins' — so once the picker is submitted the phase
+  // has to be put back, or the player is stranded on a picker that no longer
+  // has anything pending (see chooseLuckyDuckFlips).
+  state.pendingLuckyDuckFlip = { count, resumeFnName, prevPhase: state.phase };
   state.phase = 'choosing-luckyduck-flips';
 }
 
@@ -3059,7 +3081,9 @@ function chooseLuckyDuckFlips(results){
   const resumeFnName = pending.resumeFnName;
   state.pendingLuckyDuckFlip = null;
   state.luckyDuckChoices = results.slice();
+  const prevPhase = pending.prevPhase;
   LUCKY_DUCK_RESUMABLE[resumeFnName]();
+  if(state.phase === 'choosing-luckyduck-flips' && prevPhase) state.phase = prevPhase;
   state.luckyDuckChoices = null; // always fully consumed by a matching-length flip site; clear defensively either way
 }
 
@@ -3425,8 +3449,13 @@ function rollDice(){
   // triggered this roll, since its redirected path is already a single
   // resolved position, not a per-die sequence.
   if(oneAtATimeTriggered){
-    const diceValues = dice.slice();
+    let diceValues = dice.slice();
     diceValues[0] += (total - dice.reduce((a,b)=>a+b,0)); // fold any rollBonus into the first die
+    // A big negative rollBonus (Slow-family) can fold the first die below 1 even
+    // though the overall total is still >= 0 (e.g. dice 6+6 with -12 -> total 0,
+    // first die -6). A negative "die" sent the token to a negative board index and
+    // crashed the landing, so in that case just move the net total as one step.
+    if(diceValues[0] < 1) diceValues = [total];
     beginOneAtATimeSequence(player, diceValues, dir, isDouble, knockback);
     return;
   }
@@ -4904,4 +4933,8 @@ module.exports = {
   debugAddMoney, debugGiveProperty, debugGiveCard, debugGiveAbility,
   // helpers occasionally useful to server.js directly
   currentPlayer, findOwner,
+  // pure rule helpers bot.js reads (they only look at the player objects
+  // passed in, never at module-level state)
+  rentFor, colorGroupPositions, ownsFullColorGroup, groupMinLevel,
+  maxBuildLevelFor, playerHasMonopoly, hasAbility, maxHandSize, maxCardsPerTurn,
 };

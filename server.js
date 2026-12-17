@@ -19,6 +19,9 @@ const crypto = require('crypto');
 const { Server } = require('socket.io');
 const gameLogic = require('./game-logic');
 const flip7Logic = require('./flip7-logic');
+const bot = require('./bot');
+const fs = require('fs');
+const path = require('path');
 
 const app = express();
 const server = http.createServer(app);
@@ -77,6 +80,25 @@ const AFK_SWEEP_INTERVAL_MS = parseInt(process.env.AFK_SWEEP_INTERVAL_MS) || 30 
 // old behavior, before reconnect support existed).
 const rooms = {};
 
+// Piece ids a bot can be dealt — read off the same public/pieces/<num>-<id>.png
+// files the client's PIECE_DEFS is built from, so there's no second list to
+// keep in sync when a piece gets added.
+const PIECE_IDS = (() => {
+  try {
+    return fs.readdirSync(path.join(__dirname, 'public', 'pieces'))
+      .map(f => (f.match(/^\d+-(.+)\.png$/) || [])[1]).filter(Boolean);
+  } catch (e) { return []; }
+})();
+
+// ---------- Bots ----------
+// Bots are ordinary seats flagged isBot (seat.isBot / lobby player.isBot /
+// state.players[i].isBot) with no socket. The brain lives in bot.js; this
+// file only decides WHEN a bot gets to act and pushes its move through the
+// same processAction() a human's click goes through.
+// BOT_DELAY_SCALE shrinks/stretches every bot pause (tests set it near 0).
+const BOT_DELAY_SCALE = process.env.BOT_DELAY_SCALE != null ? parseFloat(process.env.BOT_DELAY_SCALE) : 1;
+const BOT_ROLL_ACTIONS = new Set(['rollDice', 'rollAgain', 'rollForJailBreak']);
+
 function makeRoomCode(){
   const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; // no I/O, avoids confusion
   let code;
@@ -103,7 +125,7 @@ function makeReconnectToken(){
 function sendLiveRoomJoinOptions(socket, code, room){
   const disconnectedSeats = room.seats
     .map((seat, id) => ({ id, name: room.state.players[id].name, piece: room.state.players[id].piece, connected: !!seat.socketId }))
-    .filter(s => !s.connected);
+    .filter(s => !s.connected && !(room.seats[s.id] && room.seats[s.id].isBot));
   socket.emit('liveRoomJoinOptions', {
     roomCode: code,
     disconnectedSeats,
@@ -128,11 +150,13 @@ function whoIsOnTheHook(room){
 function broadcastState(code){
   const room = rooms[code];
   if(!room) return;
+  checkGameOver(room);
   if(room.actionableSince != null){
     room.state.afkPlayerId = room.trackedActingPlayerId;
     room.state.afkDeadline = room.actionableSince + AFK_TIMEOUT_MS;
   }
   io.to(code).emit('state', room.state);
+  scheduleBots(code);
 }
 
 function broadcastLobby(code){
@@ -174,7 +198,9 @@ function handleSeatLeave(socket){
     broadcastLobby(code);
   } else if(room.phase === 'live' && room.state){
     const p = room.state.players[playerId];
-    if(p){ p.disconnected = true; broadcastState(code); }
+    if(p){ p.disconnected = true; }
+    if(rematchReady(room)){ startRematch(room, code); return; }
+    if(p) broadcastState(code);
   }
 }
 
@@ -236,6 +262,322 @@ const EMPTY_ACTION_SET = new Set();
 // state.pendingAction.by, checked separately below.
 const FLIP7_ACTION_GATED = new Set(['chooseFreezeTarget', 'chooseFlipThreeTarget', 'chooseSecondChanceRecipient']);
 
+// The one place an action actually gets validated and run — used both for
+// a human's socket 'action' event AND for a bot's chosen move (see
+// runBotStep), so a bot is held to exactly the same turn-gating, pause
+// lock and trade/debug rules as any player. `reply(msg)` delivers a
+// rejection message to whoever sent it (a human's socket; a no-op for
+// bots, whose rejections just get logged). Returns true if the action
+// reached the game logic (it may still have been a no-op there).
+function processAction(room, code, playerId, type, args, reply){
+  args = args || [];
+  // Flip 7 has none of Monopoly's trade/debug/self-only/pause concepts
+  // yet, so every one of those gate sets is just empty for it — 'hit'
+  // and 'stay' are its only turn-gated actions, and anything else
+  // (startNextRound) runs ungated, callable by anyone in the room.
+  const isFlip7 = room.gameType === 'flip7';
+  const logic = isFlip7 ? flip7Logic : gameLogic;
+  // Only named gameplay actions may be run. The logic modules also export
+  // internals (newGame, setState, forfeitPlayer, addPlayer...) that must never
+  // be reachable from a client message — without this check, `logic[type]`
+  // would happily run any of them for any player.
+  const allowedActions = isFlip7 ? FLIP7_ALLOWED_ACTIONS : MONOPOLY_ALLOWED_ACTIONS;
+  if(typeof type !== 'string' || !allowedActions.has(type)){
+    serverLog('ACTION', code, `p${playerId}`, 'REJECTED — not an allowed client action', type);
+    return false;
+  }
+  const turnGated = isFlip7 ? FLIP7_TURN_GATED : TURN_GATED;
+  const tradeGated = isFlip7 ? EMPTY_ACTION_SET : TRADE_GATED;
+  const debugActions = isFlip7 ? EMPTY_ACTION_SET : DEBUG_ACTIONS;
+  const selfOnlyActions = isFlip7 ? EMPTY_ACTION_SET : SELF_ONLY_ACTIONS;
+  const actionCardGated = isFlip7 ? FLIP7_ACTION_GATED : EMPTY_ACTION_SET;
+  serverLog('ACTION', code, `p${playerId} >`, type, args.length ? args : '', `(room was: phase=${room.state.phase} current=p${room.state.current}${room.state.pendingTrade?' pendingTradeTo=p'+room.state.pendingTrade.toId:''}${room.state.paused?' PAUSED':''})`);
+
+  const fn = logic[type];
+  if(typeof fn !== 'function'){
+    serverLog('ACTION', code, `p${playerId}`, 'REJECTED — unknown action type', type);
+    return false;
+  }
+
+  logic.setState(room.state);
+  const state = logic.getState();
+
+  if(state.gameOver){
+    serverLog('ACTION', code, `p${playerId}`, 'REJECTED — game is over', type);
+    reply('The game is over.');
+    return false;
+  }
+
+  if(PAUSE_ACTIONS.has(type)){
+    args[0] = playerId; // always target yourself, regardless of what the client sent
+  } else if(state.paused){
+    serverLog('ACTION', code, `p${playerId}`, 'REJECTED — game is paused', type);
+    reply('The game is paused — waiting for everyone to agree to unpause.');
+    return false;
+  } else {
+    if(turnGated.has(type) && playerId !== state.current){
+      serverLog('ACTION', code, `p${playerId}`, 'REJECTED — not their turn', {type, actualCurrent: state.current});
+      reply("It's not your turn.");
+      return false;
+    }
+    if(tradeGated.has(type)){
+      if(!state.pendingTrade || playerId !== state.pendingTrade.toId){
+        serverLog('ACTION', code, `p${playerId}`, 'REJECTED — no pending trade for them', type);
+        reply('No pending trade for you to respond to.');
+        return false;
+      }
+    }
+    if(actionCardGated.has(type)){
+      if(!state.pendingAction || playerId !== state.pendingAction.by){
+        serverLog('ACTION', code, `p${playerId}`, 'REJECTED — not their action card to resolve', type);
+        reply("That's not your card to resolve.");
+        return false;
+      }
+    }
+    if(debugActions.has(type)){
+      // Enforced here, not just hidden client-side — the ruleset's
+      // enableDebugTools is off by default specifically so a public
+      // game can't have someone reach for these via devtools even if
+      // the UI never shows the button.
+      if(!state.ruleset.enableDebugTools){
+        serverLog('ACTION', code, `p${playerId}`, 'REJECTED — debug tools disabled', type);
+        reply('Debug tools are disabled for this game.');
+        return false;
+      }
+      args[0] = playerId;
+    } else if(selfOnlyActions.has(type)){
+      args[0] = playerId; // always target yourself, regardless of what the client sent
+    }
+  }
+
+  const startedAt = Date.now();
+  try {
+    fn(...args);
+  } catch (err) {
+    serverLog('ERROR', code, `p${playerId}`, 'threw while running action', type, args, '\n', err.stack || err);
+    return false;
+  }
+  const elapsedMs = Date.now() - startedAt;
+
+  room.state = logic.getState();
+  // Post-action summary — the resulting phase/current plus whatever
+  // the logic module itself just appended to state.log (every rule
+  // function logs a human-readable line there already, e.g. "Alice
+  // paid $140 rent to Bob") means this one line shows both the
+  // mechanical state transition AND the game-rules-level explanation
+  // for it, without duplicating that explanation here by hand.
+  serverLog('ACTION', code, `p${playerId} <`, type, `${elapsedMs}ms`, `now: phase=${room.state.phase} current=p${room.state.current}${room.state.pendingTrade?' pendingTradeTo=p'+room.state.pendingTrade.toId:''}${room.state.paused?' PAUSED':''}`, '| log:', room.state.log[room.state.log.length-1]);
+
+  // A pause action that leaves the room unpaused — either the final
+  // unanimous vote just landed, or a stray requestPause no-op'd because
+  // it was already paused — always gets a fresh AFK grace period.
+  // Pausing exists specifically to protect against that timer, so
+  // resuming should never inherit a stale countdown. Ordinary actions
+  // keep the existing reset-on-change-of-who's-on-the-hook logic; both
+  // are skipped entirely while still paused, since the sweep already
+  // ignores paused rooms.
+  if(PAUSE_ACTIONS.has(type) && !room.state.paused){
+    room.trackedActingPlayerId = whoIsOnTheHook(room);
+    room.actionableSince = Date.now();
+  } else if(!room.state.paused){
+    const onTheHook = whoIsOnTheHook(room);
+    if(onTheHook !== room.trackedActingPlayerId){
+      room.trackedActingPlayerId = onTheHook;
+      room.actionableSince = Date.now();
+    } else if(playerId === onTheHook){
+      room.actionableSince = Date.now();
+    }
+  }
+
+  broadcastState(code);
+  return true;
+}
+
+// ---------- Game over / rematch (Monopoly) ----------
+// There's no "win" rule in game-logic.js itself — a game is simply over once
+// at most one player is left un-bankrupt. broadcastState calls this on every
+// state change (the one choke point every change passes through), so
+// forfeits, AFK removals and bot-stuck forfeits are all caught the same way.
+// state.gameOver then rides along in every broadcast for the client's results
+// screen; processAction refuses every further game action.
+function checkGameOver(room){
+  if(room.gameType !== 'monopoly' || !room.state || room.state.gameOver) return;
+  const alive = room.state.players.filter(p => !p.bankrupt);
+  if(alive.length > 1) return;
+  room.state.paused = false;
+  room.state.pausedBy = null;
+  room.state.unpauseVotes = [];
+  room.state.gameOver = { winnerId: alive.length ? alive[0].id : null, rematchVotes: [] };
+  if(room.botTimer){ clearTimeout(room.botTimer); room.botTimer = null; }
+  serverLog('ROOM', room.code || '?', 'game over', {winnerId: room.state.gameOver.winnerId});
+}
+
+// Humans still connected — the only people a rematch has to wait for.
+function connectedHumanIds(room){
+  const ids = [];
+  room.seats.forEach((st, i) => { if(!st.isBot && st.socketId) ids.push(i); });
+  return ids;
+}
+
+function rematchReady(room){
+  const go = room.state && room.state.gameOver;
+  if(!go) return false;
+  const humans = connectedHumanIds(room);
+  return humans.length > 0 && humans.every(id => go.rematchVotes.includes(id));
+}
+
+// Both "play again" and "back to lobby" start a new round with whoever is
+// still here: every bot, plus every human with a live connection. Anyone
+// who left is dropped (their old reconnect token stops working; they can
+// rejoin by room code). Seats are indexed by player id, so the survivors are
+// renumbered 0..n-1 and each human is re-sent their new id.
+function reseatForNewRound(room, code){
+  const old = room.state;
+  const keep = old.players.filter(p => room.seats[p.id] && (room.seats[p.id].isBot || room.seats[p.id].socketId));
+  const roster = keep.map(p => ({ name: p.name, piece: p.piece, isBot: !!room.seats[p.id].isBot }));
+  room.seats = keep.map(p => room.seats[p.id]);
+  room.seats.forEach((seat, i) => {
+    if(seat.isBot) return;
+    const sock = io.sockets.sockets.get(seat.socketId);
+    if(!sock) return;
+    sock.data.playerId = i;
+    sock.emit('joined', { playerId: i, roomCode: code, reconnectToken: seat.reconnectToken, gameType: room.gameType });
+  });
+  return roster;
+}
+
+function clearBotState(room){
+  if(room.botTimer){ clearTimeout(room.botTimer); room.botTimer = null; }
+  room.botMem = {};
+  room.lastBotType = null;
+}
+
+function startRematch(room, code){
+  const ruleset = room.state.ruleset;
+  const roster = reseatForNewRound(room, code);
+  gameLogic.setState(null);
+  gameLogic.newGame(roster.length, roster.map(r => r.piece), ruleset);
+  const st = gameLogic.getState();
+  roster.forEach((r, i) => { st.players[i].name = r.name; if(r.isBot) st.players[i].isBot = true; });
+  room.state = st;
+  room.maxPlayers = roster.length;
+  clearBotState(room);
+  room.trackedActingPlayerId = whoIsOnTheHook(room);
+  room.actionableSince = Date.now();
+  serverLog('ROOM', code, 'rematch started', {numPlayers: roster.length, firstToAct: room.trackedActingPlayerId});
+  broadcastState(code);
+}
+
+function returnRoomToLobby(room, code){
+  const n = Math.min(8, Math.max(2, room.state.players.length));
+  const ruleset = room.state.ruleset;
+  const roster = reseatForNewRound(room, code);
+  const hostId = Math.max(0, roster.findIndex(r => !r.isBot));
+  room.phase = 'lobby';
+  room.state = null;
+  clearBotState(room);
+  room.trackedActingPlayerId = null;
+  room.actionableSince = null;
+  room.maxPlayers = n;
+  room.lobby = {
+    hostId, numPlayers: n, gameType: 'monopoly', ruleset,
+    players: roster.map((r, i) => ({ id: i, name: r.name, piece: r.piece, ready: r.isBot, disconnected: false, isBot: r.isBot || undefined })),
+  };
+  serverLog('ROOM', code, 'returned to lobby after game over', {players: roster.length});
+  broadcastLobby(code);
+}
+
+// ---------- Bot driver ----------
+function humanConnected(room){ return room.seats.some(st => !st.isBot && st.socketId); }
+
+// The bot (if any) the game is currently waiting on. While paused, that's
+// any bot that hasn't voted to unpause yet.
+function botOnTheHook(room){
+  const st = room.state;
+  if(st.paused){
+    const p = st.players.find(p => !p.bankrupt && room.seats[p.id] && room.seats[p.id].isBot && !st.unpauseVotes.includes(p.id));
+    return p ? p.id : null;
+  }
+  const id = whoIsOnTheHook(room);
+  const seat = room.seats[id];
+  return seat && seat.isBot ? id : null;
+}
+
+function botDelay(room){
+  let d = 650 + Math.random() * 900;
+  if(room.lastBotType && BOT_ROLL_ACTIONS.has(room.lastBotType)) d += 1800; // let the token finish walking
+  if(room.state.phase === 'revealing-card') d += 1400;                       // let people read the card
+  return d * BOT_DELAY_SCALE;
+}
+
+function scheduleBots(code, delayOverride){
+  const room = rooms[code];
+  if(!room || room.phase !== 'live' || room.gameType !== 'monopoly' || !room.state || room.botTimer) return;
+  if(!humanConnected(room)) return; // nobody watching — don't burn CPU playing against yourself
+  if(room.state.gameOver || room.state.players.filter(p => !p.bankrupt).length < 2) return;
+  const botId = botOnTheHook(room);
+  if(botId == null) return;
+  room.botTimer = setTimeout(() => { room.botTimer = null; runBotStep(code, botId); },
+    delayOverride != null ? delayOverride : botDelay(room));
+}
+
+// Exclude the afk bookkeeping broadcastState stamps on, so "did this action
+// change anything?" compares only real game state.
+function stateSig(state){
+  return JSON.stringify(state, (k, v) => (k === 'afkDeadline' || k === 'afkPlayerId') ? undefined : v);
+}
+
+function forfeitStuckBot(room, code, botId, why){
+  serverLog('BOT', code, `bot p${botId} is STUCK — forfeiting it so the game can continue`, why, {phase: room.state.phase, current: room.state.current});
+  gameLogic.setState(room.state);
+  gameLogic.forfeitPlayer(botId);
+  room.state = gameLogic.getState();
+  room.trackedActingPlayerId = whoIsOnTheHook(room);
+  room.actionableSince = Date.now();
+  broadcastState(code);
+}
+
+function runBotStep(code, botId){
+  const room = rooms[code];
+  if(!room || room.phase !== 'live' || !room.state || room.gameType !== 'monopoly') return;
+  if(!humanConnected(room)) return;
+  if(botOnTheHook(room) !== botId){ scheduleBots(code); return; } // the game moved on while we were waiting
+  const mem = room.botMem[botId] || (room.botMem[botId] = bot.newMem());
+
+  let action = null;
+  try {
+    action = bot.decide(room.state, botId, mem);
+  } catch (err) {
+    serverLog('ERROR', code, `bot p${botId} decide() threw`, err.stack || err);
+  }
+  if(!action){
+    mem.nullStreak = (mem.nullStreak || 0) + 1;
+    serverLog('BOT', code, `bot p${botId} has nothing to do`, {phase: room.state.phase, streak: mem.nullStreak, unknownPhase: mem.unknownPhase || null});
+    if(mem.nullStreak >= 6){ forfeitStuckBot(room, code, botId, 'no usable action for 6 tries'); return; }
+    room.botTimer = setTimeout(() => { room.botTimer = null; runBotStep(code, botId); }, 1200 * BOT_DELAY_SCALE);
+    return;
+  }
+
+  const before = stateSig(room.state);
+  const ok = processAction(room, code, botId, action.type, action.args, (msg) => serverLog('BOT', code, `bot p${botId} was rejected`, msg));
+  const progressed = ok && stateSig(room.state) !== before;
+  bot.noteResult(mem, action, progressed, room.state);
+  room.lastBotType = action.type;
+  if(!progressed) serverLog('BOT', code, `bot p${botId} action had no effect`, action.type, action.args, {failStreak: mem.failStreak});
+  if(mem.failStreak >= 12){ forfeitStuckBot(room, code, botId, 'too many no-op actions in a row'); return; }
+  // processAction's broadcastState already called scheduleBots for whoever's next;
+  // if the action was a no-op/rejection nothing was broadcast, so make sure the loop continues.
+  if(!progressed) scheduleBots(code, 250 * BOT_DELAY_SCALE);
+}
+
+// Everything a client is allowed to ask for through the 'action' event. Built
+// from the gate sets above so adding a new gated action can't forget to be
+// allowed, while anything NOT in a set (forfeitPlayer, newGame, setState,
+// addPlayer, getState...) is refused outright. startNextRound is Flip 7's one
+// deliberately ungated action.
+const MONOPOLY_ALLOWED_ACTIONS = new Set([...TURN_GATED, ...TRADE_GATED, ...DEBUG_ACTIONS, ...SELF_ONLY_ACTIONS, ...PAUSE_ACTIONS]);
+const FLIP7_ALLOWED_ACTIONS = new Set([...FLIP7_TURN_GATED, ...FLIP7_ACTION_GATED, 'startNextRound']);
+
 io.on('connection', (socket) => {
   serverLog('SOCKET', socket.id, 'connected');
 
@@ -266,6 +608,10 @@ io.on('connection', (socket) => {
           // reclaim yet.
           serverLog('ROOM', code, 'join rejected — already live, no mid-game join for this game type yet', {socketId: socket.id, name, gameType: room.gameType});
           socket.emit('errorMsg', 'That game has already started.');
+          return;
+        }
+        if(room.state && room.state.gameOver){
+          socket.emit('errorMsg', 'That game just ended — ask the host to start a new one.');
           return;
         }
         serverLog('ROOM', code, 'join redirected to live-room options — already live', {socketId: socket.id, name});
@@ -301,6 +647,7 @@ io.on('connection', (socket) => {
     const reconnectToken = makeReconnectToken();
 
     rooms[code] = {
+      code,
       phase: 'lobby',
       gameType: normalizedGameType,
       lobby: {
@@ -369,6 +716,10 @@ io.on('connection', (socket) => {
       socket.emit('errorMsg', 'That seat no longer exists.');
       return;
     }
+    if(seat.isBot){
+      socket.emit('errorMsg', 'That seat is played by a bot.');
+      return;
+    }
     if(seat.socketId){
       serverLog('SOCKET', socket.id, 'subIntoSeat rejected — race, someone already reconnected first', {roomCode, playerId});
       socket.emit('errorMsg', 'That seat is no longer available — someone already reconnected to it.');
@@ -398,7 +749,7 @@ io.on('connection', (socket) => {
   // reaching this for a non-Monopoly room).
   socket.on('joinAsNewPlayer', ({ roomCode, name, pieceId }) => {
     const room = roomCode && rooms[roomCode];
-    if(!room || room.phase !== 'live' || room.gameType !== 'monopoly') return;
+    if(!room || room.phase !== 'live' || room.gameType !== 'monopoly' || room.state.gameOver) return;
     gameLogic.setState(room.state);
     const takenByOther = gameLogic.getState().players.some(p => p.piece === pieceId);
     const playerId = gameLogic.addPlayer(name, takenByOther ? null : pieceId);
@@ -429,6 +780,95 @@ io.on('connection', (socket) => {
     const takenByOther = room.lobby.players.some(p => p.id !== me.id && p.piece === pieceId);
     if(takenByOther) return;
     me.piece = pieceId || null;
+    broadcastLobby(code);
+  });
+
+  // Game-over screen: every connected human can vote to replay with the
+  // same rules/players; bots always agree. Once every connected human has
+  // voted yes, a fresh game starts immediately.
+  socket.on('rematchVote', ({ vote }) => {
+    const code = socket.data.roomCode;
+    const room = code && rooms[code];
+    if(!room || room.phase !== 'live' || room.gameType !== 'monopoly' || !room.state || !room.state.gameOver) return;
+    const id = socket.data.playerId;
+    if(!room.seats[id] || room.seats[id].isBot) return;
+    const votes = room.state.gameOver.rematchVotes;
+    const i = votes.indexOf(id);
+    if(vote && i === -1) votes.push(id);
+    if(!vote && i !== -1) votes.splice(i, 1);
+    serverLog('ROOM', code, 'rematch vote', {playerId: id, vote: !!vote, votes: votes.slice()});
+    if(rematchReady(room)){
+      const alive = room.seats.filter(st => st.isBot || st.socketId).length;
+      if(alive < 2){
+        socket.emit('errorMsg', 'Not enough players for a rematch — go back to the lobby to add some.');
+        votes.splice(0, votes.length);
+      } else {
+        startRematch(room, code);
+        return;
+      }
+    }
+    broadcastState(code);
+  });
+
+  // Host-only (lowest-numbered connected human): send everyone back to the
+  // lobby with the same rules — for changing bots, swapping pieces, etc.
+  socket.on('returnToLobby', () => {
+    const code = socket.data.roomCode;
+    const room = code && rooms[code];
+    if(!room || room.phase !== 'live' || room.gameType !== 'monopoly' || !room.state || !room.state.gameOver) return;
+    const hostId = connectedHumanIds(room)[0];
+    if(socket.data.playerId !== hostId){
+      socket.emit('errorMsg', 'Only the host can send everyone back to the lobby.');
+      return;
+    }
+    returnRoomToLobby(room, code);
+  });
+
+  // Host fills an empty lobby slot with a bot (Monopoly only for now).
+  socket.on('lobbyAddBot', () => {
+    const code = socket.data.roomCode;
+    const room = code && rooms[code];
+    if(!room || room.phase !== 'lobby' || room.gameType !== 'monopoly') return;
+    if(socket.data.playerId !== room.lobby.hostId){
+      socket.emit('errorMsg', 'Only the host can add bots.');
+      return;
+    }
+    if(room.lobby.players.length >= room.lobby.numPlayers){
+      socket.emit('errorMsg', 'Every slot is already taken.');
+      return;
+    }
+    const takenPieces = room.lobby.players.map(p => p.piece).filter(Boolean);
+    const freePieces = PIECE_IDS.filter(id => !takenPieces.includes(id));
+    const piece = freePieces.length ? freePieces[Math.floor(Math.random() * freePieces.length)] : null;
+    const botName = bot.pickName(room.lobby.players.map(p => p.name.replace(/^🤖 /, '')));
+    const playerId = room.seats.length;
+    room.seats.push({ socketId: null, reconnectToken: null, isBot: true });
+    room.lobby.players.push({ id: playerId, name: ('🤖 ' + botName).slice(0, 20), piece, ready: true, disconnected: false, isBot: true });
+    serverLog('ROOM', code, 'bot added to lobby', {playerId, name: botName, piece});
+    broadcastLobby(code);
+  });
+
+  // Host removes a bot. Seats are indexed by playerId, so every seat after
+  // the removed one shifts down by one — each affected human is told their
+  // new id (a fresh 'joined', same as a rejoin) so their client stays in sync.
+  socket.on('lobbyRemoveBot', ({ playerId: botId }) => {
+    const code = socket.data.roomCode;
+    const room = code && rooms[code];
+    if(!room || room.phase !== 'lobby') return;
+    if(socket.data.playerId !== room.lobby.hostId) return;
+    const seat = room.seats[botId];
+    if(!seat || !seat.isBot) return;
+    room.seats.splice(botId, 1);
+    room.lobby.players.splice(botId, 1);
+    room.lobby.players.forEach((p, i) => { p.id = i; });
+    room.seats.forEach((st, i) => {
+      if(i < botId || st.isBot || !st.socketId) return;
+      const sock = io.sockets.sockets.get(st.socketId);
+      if(!sock) return;
+      sock.data.playerId = i;
+      sock.emit('joined', { playerId: i, roomCode: code, reconnectToken: st.reconnectToken, gameType: room.gameType });
+    });
+    serverLog('ROOM', code, 'bot removed from lobby', {botId});
     broadcastLobby(code);
   });
 
@@ -474,12 +914,13 @@ io.on('connection', (socket) => {
       gameLogic.setState(null);
       gameLogic.newGame(room.lobby.numPlayers, pieceIds, room.lobby.ruleset);
       state = gameLogic.getState();
-      room.lobby.players.forEach(p=>{ state.players[p.id].name = p.name; });
+      room.lobby.players.forEach(p=>{ state.players[p.id].name = p.name; if(p.isBot) state.players[p.id].isBot = true; });
     }
 
     room.phase = 'live';
     room.state = state;
     room.lobby = null;
+    room.botMem = {};
     room.trackedActingPlayerId = whoIsOnTheHook(room);
     room.actionableSince = Date.now();
     serverLog('ROOM', code, 'game started', {gameType: room.gameType, numPlayers: state.players.length, firstToAct: room.trackedActingPlayerId});
@@ -494,111 +935,7 @@ io.on('connection', (socket) => {
       return;
     }
     const playerId = socket.data.playerId;
-    args = args || [];
-    // Flip 7 has none of Monopoly's trade/debug/self-only/pause concepts
-    // yet, so every one of those gate sets is just empty for it — 'hit'
-    // and 'stay' are its only turn-gated actions, and anything else
-    // (startNextRound) runs ungated, callable by anyone in the room.
-    const isFlip7 = room.gameType === 'flip7';
-    const logic = isFlip7 ? flip7Logic : gameLogic;
-    const turnGated = isFlip7 ? FLIP7_TURN_GATED : TURN_GATED;
-    const tradeGated = isFlip7 ? EMPTY_ACTION_SET : TRADE_GATED;
-    const debugActions = isFlip7 ? EMPTY_ACTION_SET : DEBUG_ACTIONS;
-    const selfOnlyActions = isFlip7 ? EMPTY_ACTION_SET : SELF_ONLY_ACTIONS;
-    const actionCardGated = isFlip7 ? FLIP7_ACTION_GATED : EMPTY_ACTION_SET;
-    serverLog('ACTION', code, `p${playerId} >`, type, args.length ? args : '', `(room was: phase=${room.state.phase} current=p${room.state.current}${room.state.pendingTrade?' pendingTradeTo=p'+room.state.pendingTrade.toId:''}${room.state.paused?' PAUSED':''})`);
-
-    const fn = logic[type];
-    if(typeof fn !== 'function'){
-      serverLog('ACTION', code, `p${playerId}`, 'REJECTED — unknown action type', type);
-      return;
-    }
-
-    logic.setState(room.state);
-    const state = logic.getState();
-
-    if(PAUSE_ACTIONS.has(type)){
-      args[0] = playerId; // always target yourself, regardless of what the client sent
-    } else if(state.paused){
-      serverLog('ACTION', code, `p${playerId}`, 'REJECTED — game is paused', type);
-      socket.emit('errorMsg', 'The game is paused — waiting for everyone to agree to unpause.');
-      return;
-    } else {
-      if(turnGated.has(type) && playerId !== state.current){
-        serverLog('ACTION', code, `p${playerId}`, 'REJECTED — not their turn', {type, actualCurrent: state.current});
-        socket.emit('errorMsg', "It's not your turn.");
-        return;
-      }
-      if(tradeGated.has(type)){
-        if(!state.pendingTrade || playerId !== state.pendingTrade.toId){
-          serverLog('ACTION', code, `p${playerId}`, 'REJECTED — no pending trade for them', type);
-          socket.emit('errorMsg', 'No pending trade for you to respond to.');
-          return;
-        }
-      }
-      if(actionCardGated.has(type)){
-        if(!state.pendingAction || playerId !== state.pendingAction.by){
-          serverLog('ACTION', code, `p${playerId}`, 'REJECTED — not their action card to resolve', type);
-          socket.emit('errorMsg', "That's not your card to resolve.");
-          return;
-        }
-      }
-      if(debugActions.has(type)){
-        // Enforced here, not just hidden client-side — the ruleset's
-        // enableDebugTools is off by default specifically so a public
-        // game can't have someone reach for these via devtools even if
-        // the UI never shows the button.
-        if(!state.ruleset.enableDebugTools){
-          serverLog('ACTION', code, `p${playerId}`, 'REJECTED — debug tools disabled', type);
-          socket.emit('errorMsg', 'Debug tools are disabled for this game.');
-          return;
-        }
-        args[0] = playerId;
-      } else if(selfOnlyActions.has(type)){
-        args[0] = playerId; // always target yourself, regardless of what the client sent
-      }
-    }
-
-    const startedAt = Date.now();
-    try {
-      fn(...args);
-    } catch (err) {
-      serverLog('ERROR', code, `p${playerId}`, 'threw while running action', type, args, '\n', err.stack || err);
-      return;
-    }
-    const elapsedMs = Date.now() - startedAt;
-
-    room.state = logic.getState();
-    // Post-action summary — the resulting phase/current plus whatever
-    // the logic module itself just appended to state.log (every rule
-    // function logs a human-readable line there already, e.g. "Alice
-    // paid $140 rent to Bob") means this one line shows both the
-    // mechanical state transition AND the game-rules-level explanation
-    // for it, without duplicating that explanation here by hand.
-    serverLog('ACTION', code, `p${playerId} <`, type, `${elapsedMs}ms`, `now: phase=${room.state.phase} current=p${room.state.current}${room.state.pendingTrade?' pendingTradeTo=p'+room.state.pendingTrade.toId:''}${room.state.paused?' PAUSED':''}`, '| log:', room.state.log[room.state.log.length-1]);
-
-    // A pause action that leaves the room unpaused — either the final
-    // unanimous vote just landed, or a stray requestPause no-op'd because
-    // it was already paused — always gets a fresh AFK grace period.
-    // Pausing exists specifically to protect against that timer, so
-    // resuming should never inherit a stale countdown. Ordinary actions
-    // keep the existing reset-on-change-of-who's-on-the-hook logic; both
-    // are skipped entirely while still paused, since the sweep already
-    // ignores paused rooms.
-    if(PAUSE_ACTIONS.has(type) && !room.state.paused){
-      room.trackedActingPlayerId = whoIsOnTheHook(room);
-      room.actionableSince = Date.now();
-    } else if(!room.state.paused){
-      const onTheHook = whoIsOnTheHook(room);
-      if(onTheHook !== room.trackedActingPlayerId){
-        room.trackedActingPlayerId = onTheHook;
-        room.actionableSince = Date.now();
-      } else if(playerId === onTheHook){
-        room.actionableSince = Date.now();
-      }
-    }
-
-    broadcastState(code);
+    processAction(room, code, playerId, type, args, (msg) => socket.emit('errorMsg', msg));
   });
 
   socket.on('disconnect', () => {
@@ -636,6 +973,10 @@ setInterval(() => {
     if(room.state.paused) continue;
     if(room.actionableSince == null || room.trackedActingPlayerId == null) continue;
     if(now - room.actionableSince < AFK_TIMEOUT_MS) continue;
+    // A bot on the hook is just waiting for a human to be around (see
+    // scheduleBots) — its own watchdog in runBotStep handles a genuinely stuck one.
+    const hookSeat = room.seats[room.trackedActingPlayerId];
+    if(hookSeat && hookSeat.isBot){ room.actionableSince = now; continue; }
 
     serverLog('AFK', code, `forfeiting p${room.trackedActingPlayerId}`, {idleMs: now - room.actionableSince});
     const logic = room.gameType === 'flip7' ? flip7Logic : gameLogic;

@@ -2845,6 +2845,7 @@ function renderPauseUI(){
 }
 
 function render(){
+  renderGameOver();
   renderPauseUI();
   renderBoard();
   renderCenterPot();
@@ -3764,6 +3765,12 @@ let lobby = null;
 socket.on('lobbyState', (l) => {
   clientLog('LOBBY <', l.players.length+'/'+l.numPlayers+' players', 'ready='+l.players.filter(p=>p.ready).length);
   lobby = l;
+  // Coming back from a finished game ("Back to Lobby"): drop the old game's
+  // state so the next real 'state' broadcast is treated as a brand-new game.
+  state = null;
+  gameOverMinimized = false;
+  document.getElementById('gameOverOverlay').style.display = 'none';
+  document.getElementById('gameOverReopenBtn').style.display = 'none';
   document.getElementById('joinScreen').style.display = 'none';
   document.getElementById('flip7JoinScreen').style.display = 'none';
   document.getElementById('lobbyScreen').style.display = 'block';
@@ -3788,6 +3795,7 @@ function renderLobbyScreen(){
         ${isFlip7 ? '' : `<div style="font-size:11px; color:#9aa4af;">${pieceLabel}</div>`}
       </div>
       <div style="font-size:12px; font-weight:700; color:${p.ready?'#4cae6c':'#9aa4af'};">${p.ready?'✅ Ready':'⏳ Not ready'}</div>
+      ${p.isBot && myPlayerId===lobby.hostId ? `<button onclick="lobbyRemoveBot(${p.id})" title="Remove this bot" style="border:none; background:#3a4149; color:#fff; border-radius:4px; padding:4px 8px; cursor:pointer; font-size:12px;">✖</button>` : ''}
     </div>`;
   }).join('') + Array.from({length: lobby.numPlayers - lobby.players.length}).map(()=>
     `<div style="padding:8px 0; border-bottom:1px solid #333; color:#666; font-size:12.5px;">Waiting for a player to join…</div>`
@@ -3817,6 +3825,9 @@ function renderLobbyScreen(){
   if(me){
     html += `<button onclick="toggleLobbyReady()" style="width:100%; padding:10px; margin-bottom:8px; border:none; border-radius:6px; font-weight:700; font-size:14px; cursor:pointer; background:${me.ready?'#3a4149':'#4cae6c'}; color:#fff;">${me.ready?'Cancel Ready':'✅ Ready Up'}</button>`;
   }
+  if(myPlayerId === lobby.hostId && !isFlip7 && lobby.players.length < lobby.numPlayers){
+    html += `<button onclick="lobbyAddBot()" style="width:100%; padding:10px; margin-bottom:8px; border:1px dashed #4c8bf5; border-radius:6px; font-weight:700; font-size:13px; cursor:pointer; background:transparent; color:#8ab4ff;">🤖 Add a Bot</button>`;
+  }
   if(myPlayerId === lobby.hostId){
     const allFilled = lobby.players.length === lobby.numPlayers;
     const allReady = lobby.players.every(p=>p.ready);
@@ -3830,6 +3841,67 @@ function renderLobbyScreen(){
   actionsEl.innerHTML = html;
 }
 
+// ---- Game over / rematch -------------------------------------------------
+// state.gameOver is stamped on by the server once at most one player is left
+// (see checkGameOver in server.js). Nobody can act after that — this screen's
+// two buttons are the only things that still do anything.
+let gameOverMinimized = false;
+function renderGameOver(){
+  const overlay = document.getElementById('gameOverOverlay');
+  const reopen = document.getElementById('gameOverReopenBtn');
+  if(!overlay) return;
+  if(!state || !state.gameOver){
+    overlay.style.display = 'none'; reopen.style.display = 'none'; gameOverMinimized = false;
+    return;
+  }
+  if(gameOverMinimized){ overlay.style.display = 'none'; reopen.style.display = 'block'; return; }
+  reopen.style.display = 'none';
+  overlay.style.display = 'block';
+
+  const go = state.gameOver;
+  const winner = go.winnerId != null ? state.players[go.winnerId] : null;
+  const worth = (p) => p.bankrupt ? 0 : p.money + p.owned.reduce((a,pos)=>a+(SPACES[pos].price||0),0);
+  const standings = state.players.slice().sort((a,b)=> ((b.id===go.winnerId) - (a.id===go.winnerId)) || (worth(b) - worth(a)));
+  const pieceImg = (p) => { const d = PIECE_DEFS.find(pd=>pd.id===p.piece); return d ? '<img src="'+d.image+'" style="height:30px;vertical-align:middle;" onerror="this.style.display=\'none\'">' : ''; };
+  const rows = standings.map(p=>{
+    const isW = p.id === go.winnerId;
+    const buildings = p.owned.reduce((a,pos)=>a+(p.houses[pos]||0),0);
+    return '<div style="display:flex; align-items:center; gap:10px; padding:8px 10px; margin-bottom:4px; border-radius:8px; background:'+(isW?'#3a3217':'#1b1f24')+'; border:1px solid '+(isW?'var(--accent)':'#333')+'; text-align:left;">'
+      + '<span class="swatch" style="background:'+p.color+'"></span>'+pieceImg(p)
+      + '<span style="flex:1; font-weight:700; font-size:13px;">'+(isW?'🏆 ':'')+p.name+(p.id===myPlayerId?' (you)':'')+'</span>'
+      + '<span style="font-size:12px; color:'+(p.bankrupt?'var(--danger)':'var(--text-dim)')+'; text-align:right;">'
+      + (p.bankrupt ? '💀 Bankrupt' : '\u0024'+p.money+' · '+p.owned.length+' propert'+(p.owned.length===1?'y':'ies')+(buildings?' · '+buildings+' building level'+(buildings===1?'':'s'):''))
+      + '</span></div>';
+  }).join('');
+
+  // Who the rematch is waiting on: connected humans (bots always agree).
+  const humans = state.players.filter(p=>!p.isBot && !p.disconnected);
+  const votedIds = go.rematchVotes || [];
+  const iVoted = votedIds.includes(myPlayerId);
+  const waiting = humans.filter(p=>!votedIds.includes(p.id)).map(p=>p.name);
+  const hostId = (humans[0]||{}).id;
+  const isHost = myPlayerId === hostId;
+
+  document.getElementById('gameOverContent').innerHTML =
+    '<div style="font-size:42px; line-height:1;">🏆</div>'
+    + '<div style="font-size:22px; font-weight:800; color:var(--accent); margin:6px 0 2px;">'+(winner ? winner.name+' wins!' : 'Game over')+'</div>'
+    + '<div style="font-size:12px; color:var(--text-dim); margin-bottom:14px;">Everyone else went bankrupt.</div>'
+    + '<div style="margin-bottom:14px;">'+rows+'</div>'
+    + '<button class="buy" style="width:100%; padding:11px; margin-bottom:6px; font-size:14px; '+(iVoted?'background:#3a4149;':'')+'" onclick="rematchVote('+(iVoted?'false':'true')+')">'
+      + (iVoted ? '✅ You voted to play again (click to cancel)' : '🔁 Play Again — same rules & players')
+    + '</button>'
+    + '<div style="font-size:11.5px; color:var(--text-dim); margin-bottom:10px;">'+votedIds.filter(id=>humans.some(h=>h.id===id)).length+'/'+humans.length+' players want a rematch'
+      + (waiting.length ? ' — waiting on '+waiting.join(', ') : '')+' (bots always agree)</div>'
+    + '<button class="secondary" style="width:100%; padding:10px; margin-bottom:6px;" '+(isHost?'':'disabled title="Only the host can do this"')+' onclick="returnToLobby()">↩ Back to Lobby'+(isHost?'':' (host only)')+'</button>'
+    + '<button class="skip" style="width:100%; padding:8px;" onclick="minimizeGameOver()">👀 Look at the board</button>';
+}
+function rematchVote(vote){ socket.emit('rematchVote', { vote }); }
+function returnToLobby(){ socket.emit('returnToLobby'); }
+function minimizeGameOver(){ gameOverMinimized = true; renderGameOver(); }
+function reopenGameOver(){ gameOverMinimized = false; renderGameOver(); }
+
+function lobbyAddBot(){ socket.emit('lobbyAddBot'); }
+function lobbyRemoveBot(playerId){ socket.emit('lobbyRemoveBot', { playerId }); }
 function lobbyChoosePiece(pieceId){ socket.emit('lobbyChoosePiece', { pieceId }); }
 function toggleLobbyReady(){
   const me = lobby.players.find(p=>p.id===myPlayerId);
@@ -4387,6 +4459,10 @@ function debugGiveAbility(){
 
 </script>
 
+<div id="gameOverOverlay" style="display:none; position:fixed; inset:0; background:rgba(10,12,16,0.9); z-index:2100; overflow-y:auto;">
+  <div id="gameOverContent" style="max-width:520px; margin:6vh auto; padding:22px 24px; background:#242a31; border:2px solid var(--accent); border-radius:12px; text-align:center;"></div>
+</div>
+<button id="gameOverReopenBtn" onclick="reopenGameOver()" style="display:none; position:fixed; top:14px; left:50%; transform:translateX(-50%); z-index:2050; background:#e2b13c; color:#1b1f24; border:none; border-radius:6px; padding:8px 16px; font-weight:700; cursor:pointer;">🏆 Game over — show results</button>
 <div class="detail-modal-overlay" id="detailModal" onclick="if(event.target===this) closeDetailModal()">
   <div class="detail-modal-content" id="detailModalContent"></div>
 </div>
