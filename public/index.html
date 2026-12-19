@@ -2993,6 +2993,7 @@ function openSettings(){
       <input type="range" min="0" max="100" value="${Math.round(voiceVolume*100)}"
              oninput="setVoiceVolume(this.value)" onchange="playVoiceLine('your-turn')" style="width:140px;">
     </div>`;
+  html += ttsSettingsHtml();
   html += '<div class="detail-title" style="margin-top:18px;">Customize Layout</div>';
   html += '<div class="detail-desc">Choose where each panel shows up, or hide ones you don\'t need. Saved to this browser only.</div>';
   PANEL_DEFS.forEach(p=>{
@@ -3009,6 +3010,34 @@ function openSettings(){
   });
   html += '<button class="buy" style="width:100%; margin-top:12px;" onclick="closeDetailModal()">Done</button>';
   openDetailModal(html);
+}
+
+// Announcer picker for the Settings modal: recorded clips vs the browser's
+// computer voice (which says real player names), plus voice choice and a test.
+function ttsSettingsHtml(){
+  if(!TTS_SUPPORTED) return '<div class="detail-desc">Computer voice isn\'t supported by this browser.</div>';
+  const voices = ttsEnglishVoices();
+  const current = pickTtsVoice();
+  let h = '<div class="detail-desc">Announcer — "Recorded clips" uses the recorded voice lines. "Computer voice" reads the sentences out loud instead, including real player names and amounts (rent, trades, bankruptcy, jail). Uses the Volume slider above.</div>';
+  h += `
+    <div class="layout-setting-row">
+      <span>Announcer</span>
+      <select onchange="setAnnouncerMode(this.value); openSettings();">
+        <option value="clips" ${announcerMode==='clips'?'selected':''}>Recorded clips</option>
+        <option value="tts" ${announcerMode==='tts'?'selected':''}>Computer voice</option>
+      </select>
+    </div>`;
+  if(announcerMode === 'tts'){
+    h += `
+    <div class="layout-setting-row">
+      <span>Voice</span>
+      <select style="max-width:210px;" onchange="setTtsVoiceName(this.value); speak('Sam paid you 50 dollars in rent.')">
+        ${voices.map(v => `<option value="${v.name.replace(/"/g,'&quot;')}" ${current && current.name===v.name?'selected':''}>${v.name}</option>`).join('')}
+      </select>
+    </div>
+    <button class="buy" style="width:100%; margin-top:6px;" onclick="speak('Sam paid you 50 dollars in rent.')">▶ Test voice</button>`;
+  }
+  return h;
 }
 
 function setPanelPlacement(panelId, value){
@@ -3424,6 +3453,151 @@ function playOneVoiceClip(category, onDone){
   }).catch(finish); // missing file, decode error, blocked autoplay, etc. — skip it
 }
 
+// ---- Computer voice (text-to-speech) announcer --------------------------
+// Alternative to the recorded-clip sentences: the browser's built-in
+// speechSynthesis reads any text out loud, so a line can include a player's
+// actual name and any amount without needing a clip per word. Opt-in per
+// browser (Settings -> Voice lines -> Announcer); "clips" stays the default so
+// nothing changes for anyone who hasn't switched. Only the chained SENTENCES
+// (rent, trades, bankruptcy, jail) go through this — "your turn" keeps using
+// its recorded clips either way. Volume is the same voice slider as the clips.
+// Each player hears their own device's voice, which is fine: these lines are
+// already played per-client.
+const TTS_SUPPORTED = typeof window.speechSynthesis !== 'undefined' && typeof window.SpeechSynthesisUtterance !== 'undefined';
+function loadAnnouncerMode(){
+  try{ return localStorage.getItem('propertyTraderAnnouncer') === 'tts' ? 'tts' : 'clips'; }
+  catch(e){ return 'clips'; }
+}
+let announcerMode = loadAnnouncerMode();
+function setAnnouncerMode(mode){
+  announcerMode = (mode === 'tts' && TTS_SUPPORTED) ? 'tts' : 'clips';
+  try{ localStorage.setItem('propertyTraderAnnouncer', announcerMode); }catch(e){}
+}
+let ttsVoiceName = '';
+try{ ttsVoiceName = localStorage.getItem('propertyTraderTtsVoice') || ''; }catch(e){}
+function setTtsVoiceName(name){
+  ttsVoiceName = name || '';
+  try{ localStorage.setItem('propertyTraderTtsVoice', ttsVoiceName); }catch(e){}
+}
+function ttsEnglishVoices(){
+  return TTS_SUPPORTED ? speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang)) : [];
+}
+// The chosen voice if it still exists, else the nicest-sounding English one
+// available (Edge/Chrome ship "Natural"/"Online" neural voices that sound far
+// better than the old defaults), else whatever the browser would pick itself.
+function pickTtsVoice(){
+  const vs = ttsEnglishVoices();
+  return vs.find(v => v.name === ttsVoiceName)
+    || vs.find(v => /natural|online/i.test(v.name))
+    || vs.find(v => /^en-US/i.test(v.lang))
+    || vs[0] || null;
+}
+// Player names can carry emoji (bots are "🤖 Name") which a speech engine
+// reads out as words like "robot face" — strip them before speaking.
+function speechSafeName(name){
+  return String(name == null ? '' : name)
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '')
+    .replace(/\s+/g, ' ').trim().slice(0, SPEECH_NAME_MAX_CHARS) || 'Someone';
+}
+// A very long name would make every announcement about that player slow, so
+// it's cut off when spoken. Tweak here if it clips names people actually use.
+const SPEECH_NAME_MAX_CHARS = 24;
+function speak(text){
+  if(!TTS_SUPPORTED || voiceVolume <= 0 || !text) return;
+  try{
+    // Don't let announcements pile up behind a long one — a stale line read
+    // seconds late is worse than a skipped one. (speechSynthesis queues
+    // utterances itself; this just caps the backlog.)
+    if(speechSynthesis.pending) speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    const voice = pickTtsVoice();
+    if(voice){ u.voice = voice; u.lang = voice.lang; }
+    u.volume = voiceVolume;
+    u.rate = 1.05;
+    // Hold incoming game updates until this line is done (see the gate below).
+    // announceSeq makes a replaced/cancelled line's late 'end' event harmless.
+    const myId = ++announceSeq;
+    u.onend = u.onerror = () => { if(myId === announceSeq) announceDone(); };
+    beginAnnounceHold();
+    speechSynthesis.speak(u);
+  } catch(e){ announceDone(); }
+}
+// One call per announcement: `text` is read aloud in computer-voice mode,
+// `clipCategories` is the recorded-clip sentence used otherwise.
+function announce(text, clipCategories){
+  if(announcingSuppressed || voiceVolume <= 0) return; // catching up on a backlog — stay quiet
+  if(announcerMode === 'tts' && TTS_SUPPORTED){ speak(text); return; }
+  const played = playVoiceLineSequence(clipCategories);
+  if(played){
+    const myId = ++announceSeq;
+    beginAnnounceHold();
+    played.then(seconds => setTimeout(() => { if(myId === announceSeq) announceDone(); }, (seconds || 0) * 1000 + 100));
+  }
+}
+
+// ---- Announcement gate -----------------------------------------------------
+// The server resolves a turn instantly, and bots act every second or so, so
+// updates can arrive faster than a sentence can be said. While an announcement
+// is playing, newer game updates are queued here and applied in order once it
+// finishes — "action 2 doesn't show until the line for action 1 is done" — so
+// someone playing by ear hears everything, in order. This is purely client-side
+// and per-player: each player's own announcements only ever hold their OWN
+// screen, never the server or anyone else's. Safety valves: a line can hold
+// the queue for at most ANNOUNCE_MAX_WAIT_MS (stuck/very long speech), and if
+// the backlog grows past ANNOUNCE_MAX_BACKLOG the client catches up silently
+// instead of lagging further and further behind.
+const ANNOUNCE_MAX_WAIT_MS = 8000;
+const ANNOUNCE_MAX_BACKLOG = 6;
+const pendingStates = [];
+let announceBusy = false, announceTimer = null, announceSeq = 0, announcingSuppressed = false;
+function beginAnnounceHold(){
+  announceBusy = true;
+  clearTimeout(announceTimer);
+  announceTimer = setTimeout(announceDone, ANNOUNCE_MAX_WAIT_MS);
+}
+function announceDone(){
+  announceBusy = false;
+  clearTimeout(announceTimer);
+  drainPendingStates();
+}
+function drainPendingStates(){
+  while(pendingStates.length && !announceBusy){
+    const s = pendingStates.shift();
+    try{ applyIncomingState(s); } catch(e){ console.error('state apply failed', e); }
+  }
+}
+// A reset (new game / lobby / rejoin) makes anything still queued obsolete.
+function clearPendingStates(){
+  pendingStates.length = 0;
+  announceBusy = false;
+  clearTimeout(announceTimer);
+  announceSeq++;
+  try{ if(TTS_SUPPORTED) speechSynthesis.cancel(); }catch(e){}
+}
+function receiveIncomingState(s){
+  if(!announceBusy && pendingStates.length === 0){ applyIncomingState(s); return; }
+  pendingStates.push(s);
+  if(pendingStates.length > ANNOUNCE_MAX_BACKLOG){
+    // Too far behind — drop the speech and apply everything quietly.
+    announceSeq++;
+    try{ if(TTS_SUPPORTED) speechSynthesis.cancel(); }catch(e){}
+    announceBusy = false;
+    clearTimeout(announceTimer);
+    announcingSuppressed = true;
+    try{ drainPendingStates(); } finally { announcingSuppressed = false; }
+  }
+}
+// Phones only allow speech after a tap — unlock it on the first interaction
+// (any tap in the lobby counts) with a silent utterance.
+if(TTS_SUPPORTED){
+  speechSynthesis.getVoices(); // prime the voice list (it loads async in Chrome)
+  const unlockTts = () => {
+    try{ const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); }catch(e){}
+    document.removeEventListener('pointerdown', unlockTts, true);
+  };
+  document.addEventListener('pointerdown', unlockTts, true);
+}
+
 function playVoiceLine(category){
   if(voiceVolume <= 0) return;
   playOneVoiceClip(category);
@@ -3474,7 +3648,7 @@ function playVoiceLineSequence(categories){
   if(voiceVolume <= 0 || !categories || categories.length === 0) return;
   const ctx = getVoiceAudioContext();
   if(ctx.state === 'suspended') ctx.resume().catch(()=>{});
-  Promise.all(categories.map(category=>{
+  return Promise.all(categories.map(category=>{
     const count = VOICE_LINE_COUNTS[category] || 1;
     const n = 1 + Math.floor(Math.random() * count);
     return loadTrimmedVoiceBuffer(voiceClipPath(category, n)).catch(()=>null);
@@ -3496,6 +3670,7 @@ function playVoiceLineSequence(categories){
       const wallClockDuration = clip.duration / VOICE_PLAYBACK_RATE;
       when += Math.max(0.05, wallClockDuration - VOICE_CLIP_OVERLAP);
     });
+    return Math.max(0, when - ctx.currentTime); // seconds until the whole sentence has played
   });
 }
 
@@ -3704,6 +3879,7 @@ function cancelLiveJoin(){
 }
 
 socket.on('joined', ({ playerId, roomCode, reconnectToken, gameType }) => {
+  clearPendingStates(); // a new seat/game — nothing queued from before applies any more
   myPlayerId = playerId;
   myRoomCode = roomCode;
   saveSession(playerId, roomCode, reconnectToken, gameType);
@@ -3720,6 +3896,7 @@ socket.on('joined', ({ playerId, roomCode, reconnectToken, gameType }) => {
 // the right game's join form instead of leaving the page stuck blank —
 // read the gameType before clearSession() wipes it.
 socket.on('rejoinFailed', (msg) => {
+  clearPendingStates();
   clientLog('SOCKET', 'rejoin failed:', msg);
   const failedSession = loadSession();
   clearSession();
@@ -3763,6 +3940,7 @@ socket.on('errorMsg', (msg) => {
 let lobby = null;
 
 socket.on('lobbyState', (l) => {
+  clearPendingStates();
   clientLog('LOBBY <', l.players.length+'/'+l.numPlayers+' players', 'ready='+l.players.filter(p=>p.ready).length);
   lobby = l;
   // Coming back from a finished game ("Back to Lobby"): drop the old game's
@@ -4133,7 +4311,8 @@ function chooseFlip7ActionTarget(kind, targetId){
   socket.emit('action', { type: FLIP7_PENDING_ACTION_TYPES[kind], args: [targetId] });
 }
 
-socket.on('state', (s) => {
+socket.on('state', receiveIncomingState);
+function applyIncomingState(s){
   // Flip 7 has a completely separate render path (renderFlip7State) —
   // none of the Monopoly-specific logic below (voice lines, token
   // animation, the board/sidebar rendering) ever runs for it.
@@ -4231,7 +4410,7 @@ socket.on('state', (s) => {
     const isTargetedNow = s.pendingTrade && s.pendingTrade.toId === myPlayerId;
     if(isTargetedNow && !wasTargetedBefore){
       const proposer = s.players.find(p=>p.id===s.pendingTrade.fromId);
-      if(proposer) playVoiceLineSequence([playerColorVoiceCategory(proposer), 'proposed-a-trade']);
+      if(proposer) announce(speechSafeName(proposer.name) + ' proposed a trade.', [playerColorVoiceCategory(proposer), 'proposed-a-trade']);
     }
 
     // Trade decline — personalized to the original proposer only (it's
@@ -4241,7 +4420,7 @@ socket.on('state', (s) => {
     // newGame) — the same two players can propose/decline repeatedly.
     if(s.tradeDeclineCounter !== oldState.tradeDeclineCounter && s.lastTradeDecline && myPlayerId === s.lastTradeDecline.fromId){
       const decliner = s.players.find(p=>p.id===s.lastTradeDecline.toId);
-      if(decliner) playVoiceLineSequence([playerColorVoiceCategory(decliner), 'rejected-your-trade-offer']);
+      if(decliner) announce(speechSafeName(decliner.name) + ' rejected your trade offer.', [playerColorVoiceCategory(decliner), 'rejected-your-trade-offer']);
     }
 
     // Rent payment — personalized per side (see rentEventCounter's
@@ -4250,14 +4429,17 @@ socket.on('state', (s) => {
     // happened" rather than the same one still sitting there from a
     // moment ago). Only the payer or the collector hears anything;
     // bystanders get no line for someone else's rent.
-    if(s.rentEventCounter !== oldState.rentEventCounter && s.lastRentEvent){
+    // A $0 payment (Coupon Clipper, a free-rent card, etc.) says nothing —
+    // there's no "zero" number clip, so it would otherwise read out as
+    // "<color> player paid you dollars in rent".
+    if(s.rentEventCounter !== oldState.rentEventCounter && s.lastRentEvent && s.lastRentEvent.amount > 0){
       const { payerId, collectorId, amount } = s.lastRentEvent;
       if(myPlayerId === payerId){
         const collector = s.players.find(p=>p.id===collectorId);
-        if(collector) playVoiceLineSequence(['you-paid', ...numberToVoiceCategories(amount), 'dollars', 'to', playerColorVoiceCategory(collector), 'in-rent']);
+        if(collector) announce('You paid ' + amount + ' dollars to ' + speechSafeName(collector.name) + ' in rent.', ['you-paid', ...numberToVoiceCategories(amount), 'dollars', 'to', playerColorVoiceCategory(collector), 'in-rent']);
       } else if(myPlayerId === collectorId){
         const payer = s.players.find(p=>p.id===payerId);
-        if(payer) playVoiceLineSequence([playerColorVoiceCategory(payer), 'paid-you', ...numberToVoiceCategories(amount), 'dollars', 'in-rent']);
+        if(payer) announce(speechSafeName(payer.name) + ' paid you ' + amount + ' dollars in rent.', [playerColorVoiceCategory(payer), 'paid-you', ...numberToVoiceCategories(amount), 'dollars', 'in-rent']);
       }
     }
 
@@ -4276,7 +4458,7 @@ socket.on('state', (s) => {
       if(op && !op.bankrupt && np.bankrupt){
         const killer = np.bankruptedBy != null ? s.players.find(p=>p.id===np.bankruptedBy) : null;
         const killerCategory = killer ? playerColorVoiceCategory(killer) : 'the-bank';
-        playVoiceLineSequence([playerColorVoiceCategory(np), 'bankrupted-by', killerCategory]);
+        announce(speechSafeName(np.name) + ' was bankrupted by ' + (killer ? speechSafeName(killer.name) : 'the bank') + '.', [playerColorVoiceCategory(np), 'bankrupted-by', killerCategory]);
       }
     });
 
@@ -4290,7 +4472,7 @@ socket.on('state', (s) => {
     s.players.forEach((np, idx)=>{
       const op = oldState.players[idx];
       if(op && !op.inJail && np.inJail){
-        playVoiceLineSequence([playerColorVoiceCategory(np), 'went-to-jail']);
+        announce(speechSafeName(np.name) + ' went to jail.', [playerColorVoiceCategory(np), 'went-to-jail']);
       }
     });
   }
@@ -4329,7 +4511,7 @@ socket.on('state', (s) => {
     state = s;
     render();
   }
-});
+}
 
 // ---- Action stubs: every button in the render functions above calls
 // one of these by name. Each just tells the server what we want to do;
