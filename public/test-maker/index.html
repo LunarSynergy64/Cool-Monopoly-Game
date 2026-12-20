@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test Maker</title>
+<!-- Make a two-ended test (Left/Right by default), weight each answer -5..+5,
+     result = plain average of the chosen weights.
+     No server code: your tests are saved in this browser (localStorage), and a
+     share link carries the whole test after the # (which browsers never send to
+     the server). Shared tests are written by strangers, so all test text goes
+     on the page through h(), which only ever creates text, never HTML. -->
+<style>
+  :root{
+    --bg:#1b1f24; --panel:#242a31; --panel-2:#2c333b; --line:#48525d;
+    --accent:#e2b13c; --text:#eef1f4; --text-dim:#aab4bf;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0; padding:24px 16px 64px; background:var(--bg); color:var(--text);
+    font:15px/1.5 'Segoe UI', system-ui, sans-serif;}
+  main{max-width:680px; margin:0 auto; overflow-wrap:anywhere;}
+  h1{font-size:26px; line-height:1.2; margin:0 0 12px;}
+  h2{font-size:18px; margin:32px 0 10px;}
+  h1:focus{outline:none;}
+  p{margin:0 0 14px;}
+  .dim{color:var(--text-dim);}
+  a{color:var(--text-dim);}
+  .home{display:inline-block; margin-bottom:24px; font-size:13px;}
+  button, input, textarea{font:inherit; color:var(--text);}
+  button{background:var(--panel-2); border:1px solid var(--line); border-radius:6px; padding:9px 14px; cursor:pointer;}
+  button:hover:not(:disabled){border-color:var(--accent);}
+  button:disabled{opacity:.4; cursor:default;}
+  .primary{background:var(--accent); border-color:var(--accent); color:#1b1f24; font-weight:700;}
+  .plain{background:none; border-color:transparent; color:var(--text-dim); padding:9px 8px;}
+  :focus-visible{outline:2px solid var(--accent); outline-offset:2px;}
+  .row{display:flex; gap:10px; flex-wrap:wrap; align-items:center;}
+  .grow{flex:1; min-width:0;}
+  label{display:block; font-size:13px; color:var(--text-dim);}
+  input[type=text], textarea{display:block; width:100%; margin-top:4px; padding:9px 10px; background:var(--bg);
+    border:1px solid var(--line); border-radius:6px;}
+  textarea{resize:vertical; field-sizing:content; min-height:44px;}
+  .two{display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:12px 0;}
+  .card{background:var(--panel); border-radius:8px; padding:16px; margin-bottom:12px;}
+  .answer{border-top:1px solid var(--line); padding:12px 0; margin-top:12px;}
+  .weight{display:grid; grid-template-columns:auto 1fr auto 2.5em; gap:10px; align-items:center; margin-top:8px;
+    font-size:13px; color:var(--text-dim);}
+  .weight span{max-width:9em;}
+  .weight input{width:100%; accent-color:var(--accent);}
+  .weight output{color:var(--text); font-weight:700; font-size:16px; text-align:right;}
+  #msg{min-height:1.5em; margin-top:12px;}
+  .choice{display:block; width:100%; text-align:left; padding:14px 16px; margin-bottom:10px; font-size:16px;}
+  .choice[aria-pressed=true]{border-color:var(--accent); background:#3b3626;}
+  .bar{position:relative; height:14px; background:var(--panel-2); border-radius:7px; margin:20px 0 6px;}
+  .bar i{position:absolute; top:0; bottom:0; left:50%; width:1px; background:var(--text-dim);}
+  .bar b{position:absolute; top:50%; width:22px; height:22px; margin:-11px 0 0 -11px; border-radius:50%;
+    background:var(--accent); border:3px solid var(--bg);}
+  .ends{display:flex; justify-content:space-between; gap:16px;}
+  .counted{display:flex; justify-content:space-between; gap:16px; border-top:1px solid var(--line); padding:10px 0;}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script src="example.js"></script>
+<script>
+const KEY = 'testMakerTests', MAX_Q = 100, MAX_A = 10, MAX_TEXT = 400;
+const app = document.getElementById('app');
+
+// Test: { id, title, left, right, questions:[{ text, answers:[{ text, w }] }] }
+let tests = loadTests();
+
+// Builds an element. Strings become text nodes, never HTML.
+function h(tag, props, ...kids){
+  const el = document.createElement(tag);
+  for(const [k, v] of Object.entries(props || {})){
+    if(k in el && !k.startsWith('aria')) el[k] = v; else el.setAttribute(k, v);
+  }
+  el.append(...kids.filter(k => k != null));
+  return el;
+}
+const btn = (text, onclick, cls = '') => h('button', { type:'button', className:cls, onclick }, text);
+
+function page(...kids){
+  app.replaceChildren(h('a', { className:'home', href:'/' }, '← Back to games'), ...kids.filter(k => k != null));
+  window.scrollTo(0, 0);
+  const title = app.querySelector('h1');
+  if(title){ title.tabIndex = -1; title.focus({ preventScroll:true }); }
+}
+
+function loadTests(){
+  try{ const t = JSON.parse(localStorage.getItem(KEY)); return Array.isArray(t) ? t : []; } catch(e){ return []; }
+}
+function save(){
+  try{ localStorage.setItem(KEY, JSON.stringify(tests)); return true; } catch(e){ return false; }
+}
+
+// ---------- Scoring ----------
+const average = nums => nums.reduce((s, n) => s + n, 0) / nums.length;
+const round1 = n => Math.round(n * 10) / 10 || 0;   // "|| 0" turns -0 into 0
+const signed = n => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n);
+// Furthest left and right anyone could possibly score.
+function reach(t){
+  const w = t.questions.map(q => q.answers.map(a => a.w));
+  return [average(w.map(x => Math.min(...x))), average(w.map(x => Math.max(...x)))].map(round1);
+}
+const titleOf = t => t.title.trim() || 'Untitled test';
+const leftOf = t => t.left.trim() || 'Left';
+const rightOf = t => t.right.trim() || 'Right';
+const countOf = t => t.questions.length + (t.questions.length === 1 ? ' question' : ' questions');
+
+// ---------- Home: your tests ----------
+function home(){
+  if(location.hash) history.replaceState(null, '', location.pathname);
+  page(
+    h('h1', null, 'Test Maker'),
+    h('p', null, 'Name two ends, like Left and Right. Write questions, and give each answer a weight from −5 to +5. Whoever takes the test gets the average of the answers they picked.'),
+    btn('Make a new test', () => {
+      const t = { id:String(Date.now()), title:'', left:'Left', right:'Right', questions:[newQuestion()] };
+      tests.unshift(t); save(); edit(t);
+    }, 'primary'),
+    tests.length ? h('h2', null, 'Your tests') : null,
+    ...tests.map(t => h('div', { className:'card' },
+      h('strong', null, titleOf(t)),
+      h('p', { className:'dim' }, `${leftOf(t)} to ${rightOf(t)}, ${countOf(t)}`),
+      h('div', { className:'row' },
+        btn('Edit', () => edit(t)),
+        btn('Delete', () => {
+          if(!confirm(`Delete "${titleOf(t)}"? This can't be undone.`)) return;
+          tests = tests.filter(x => x !== t); save(); home();
+        }, 'plain')))),
+    tests.length ? h('p', { className:'dim' }, 'Your tests are saved in this browser only.') : null,
+    h('h2', null, 'Example'),
+    h('div', { className:'card' },
+      h('strong', null, EXAMPLE_TEST.title),
+      h('p', { className:'dim' }, `A ready-made political test, ${countOf(EXAMPLE_TEST)}. Take it, or copy it and change whatever you like.`),
+      h('div', { className:'row' },
+        btn('Take it', () => { location.hash = 'example'; }),
+        btn('Copy and edit', () => {
+          const t = { ...structuredClone(EXAMPLE_TEST), id:String(Date.now()), title:'My left or right test' };
+          tests.unshift(t); save(); edit(t);
+        })))
+  );
+}
+
+// ---------- Editor ----------
+function newQuestion(){ return { text:'', answers:[{ text:'', w:-5 }, { text:'', w:5 }] }; }
+
+function edit(t){
+  const list = h('div'), range = h('p', { className:'dim' });
+  const msg = h('div', { id:'msg', role:'status' });
+
+  function changed(){
+    if(!save()) msg.textContent = "This browser isn't letting the page save your test. Copy the link so you don't lose it.";
+    const [lo, hi] = t.questions.length ? reach(t) : [0, 0];
+    range.textContent = t.questions.length
+      ? `Lowest possible score: ${signed(lo)}. Highest: ${signed(hi)}.` + (lo === -hi ? '' : ' These don’t match, so the test leans one way.')
+      : '';
+  }
+  const field = (label, obj, key, opts = {}) => h('label', null, label,
+    h(opts.tag || 'input', { ...(opts.tag ? { rows:1 } : { type:'text' }), value:obj[key], maxLength:opts.max || MAX_TEXT,
+      placeholder:opts.placeholder || '', oninput(e){ obj[key] = e.target.value; changed(); if(opts.after) opts.after(); } }));
+
+  function draw(focusSel){
+    list.replaceChildren(...t.questions.map((q, qi) => h('div', { className:'card' },
+      field(`Question ${qi + 1}`, q, 'text', { tag:'textarea' }),
+      ...q.answers.map((a, ai) => {
+        const out = h('output', null, signed(a.w));
+        return h('div', { className:'answer' },
+          field(`Answer ${ai + 1}`, a, 'text'),
+          h('div', { className:'weight' },
+            h('span', null, leftOf(t)),
+            h('input', { type:'range', min:-5, max:5, step:1, value:a.w, 'aria-label':`Weight of answer ${ai + 1}`,
+              oninput(e){ a.w = Number(e.target.value); out.textContent = signed(a.w); changed(); } }),
+            h('span', null, rightOf(t)), out),
+          q.answers.length > 2 ? btn('Remove answer', () => { q.answers.splice(ai, 1); changed(); draw(); }, 'plain') : null);
+      }),
+      h('div', { className:'row' },
+        btn('Add answer', () => { q.answers.push({ text:'', w:0 }); changed(); draw([qi, q.answers.length]); }),
+        h('span', { className:'grow' }),
+        btn('Remove question', () => {
+          if((q.text || q.answers.some(a => a.text)) && !confirm(`Remove question ${qi + 1}?`)) return;
+          t.questions.splice(qi, 1); changed(); draw();
+        }, 'plain')))));
+    list.querySelectorAll('.card').forEach((c, i) => {
+      if(t.questions[i].answers.length >= MAX_A) [...c.querySelectorAll('button')].find(b => b.textContent === 'Add answer').disabled = true;
+    });
+    addBtn.disabled = t.questions.length >= MAX_Q;
+    if(focusSel) fieldAt(...focusSel).focus();
+  }
+  // Field 0 of a question card is its text, 1.. are its answers.
+  const fieldAt = (qi, fi) => list.children[qi].querySelectorAll('textarea, input[type=text]')[fi];
+
+  // True if the test can be taken; otherwise points at the first gap.
+  function ready(){
+    if(!t.questions.length){ msg.textContent = 'Add at least one question first.'; return false; }
+    for(const [qi, q] of t.questions.entries()){
+      const fi = [q.text, ...q.answers.map(a => a.text)].findIndex(s => !s.trim());
+      if(fi < 0) continue;
+      msg.textContent = `Question ${qi + 1} still needs ${fi ? `text for answer ${fi}` : 'its question text'}.`;
+      fieldAt(qi, fi).focus();
+      return false;
+    }
+    msg.textContent = '';
+    return true;
+  }
+
+  const addBtn = btn('Add question', () => { t.questions.push(newQuestion()); changed(); draw([t.questions.length - 1, 0]); });
+  const redraw = () => draw();
+  page(
+    h('h1', null, 'Edit test'),
+    field('Test name', t, 'title', { max:80, placeholder:'Untitled test' }),
+    h('div', { className:'two' },
+      field('−5 end', t, 'left', { max:30, placeholder:'Left', after:redraw }),
+      field('+5 end', t, 'right', { max:30, placeholder:'Right', after:redraw })),
+    h('h2', null, 'Questions'),
+    list, addBtn,
+    h('h2', null, 'Finish'),
+    range,
+    h('div', { className:'row' },
+      btn('Try the test', () => { if(ready()) take(t, () => edit(t)); }),
+      btn('Copy share link', async () => {
+        if(!ready()) return;
+        const url = location.origin + location.pathname + '#' + await pack(t);
+        const box = h('input', { type:'text', readOnly:true, value:url, 'aria-label':'Share link' });
+        let note = 'Link copied. Anyone who opens it can take the test. If you edit the test later, send a new link.';
+        try{ await navigator.clipboard.writeText(url); } catch(e){ note = 'Copy this link and send it to your friends:'; }
+        if(url.length > 2000) note += ' It’s a long link, so some chat apps may cut it off.';
+        msg.replaceChildren(note, box);
+      }, 'primary'),
+      btn('Done', home, 'plain')),
+    msg
+  );
+  changed(); draw();
+}
+
+// ---------- Taking a test ----------
+function take(t, exit){
+  const picks = [];
+  const leave = exit ? btn('Back to editing', exit, 'plain') : btn('Make your own test', home, 'plain');
+
+  function intro(){
+    page(
+      h('h1', null, titleOf(t)),
+      h('p', null, `${countOf(t)}. You’ll get a score between ${leftOf(t)} and ${rightOf(t)}.`),
+      h('p', { className:'dim' }, 'Your answers stay on your device.'),
+      h('div', { className:'row' }, btn('Start', () => ask(0), 'primary'), leave));
+  }
+  function ask(i){
+    const q = t.questions[i];
+    page(
+      h('div', { className:'dim' }, `Question ${i + 1} of ${t.questions.length}`),
+      h('h1', null, q.text),
+      ...q.answers.map((a, ai) => h('button', { type:'button', className:'choice', 'aria-pressed':picks[i] === ai,
+        onclick(){ picks[i] = ai; i + 1 < t.questions.length ? ask(i + 1) : result(); } }, a.text)),
+      btn('Back', () => i ? ask(i - 1) : intro(), 'plain'));
+  }
+  function result(){
+    const weights = t.questions.map((q, i) => q.answers[picks[i]].w);
+    const exact = average(weights), score = round1(exact);
+    page(
+      h('p', { className:'dim' }, titleOf(t)),
+      h('h1', null, score === 0 ? 'Right in the middle' : `${Math.abs(score)} out of 5 toward ${score < 0 ? leftOf(t) : rightOf(t)}`),
+      h('div', { className:'bar' }, h('i'), h('b', { style:`left:${(exact + 5) * 10}%` })),
+      h('div', { className:'ends' }, h('span', null, `${leftOf(t)} (−5)`), h('span', null, `${rightOf(t)} (+5)`)),
+      h('h2', null, 'How your answers counted'),
+      ...t.questions.map((q, i) => h('div', { className:'counted' },
+        h('div', null, h('div', { className:'dim' }, q.text), q.answers[picks[i]].text),
+        h('strong', null, signed(weights[i])))),
+      h('p', { className:'dim' }, `Average: ${signed(score)}`),
+      h('div', { className:'row' }, btn('Take it again', () => { picks.length = 0; intro(); }), leave));
+  }
+  intro();
+}
+
+// ---------- Share links: compact JSON, compressed, base64url ----------
+async function pack(t){
+  const data = [1, titleOf(t), leftOf(t), rightOf(t), t.questions.map(q => [q.text.trim(), q.answers.map(a => [a.text.trim(), a.w])])];
+  const stream = new Blob([JSON.stringify(data)]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  let bin = '';
+  for(const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+// Links can be damaged or hand-made, so check everything. Throws if it isn't a valid test.
+async function unpack(code){
+  const bytes = Uint8Array.from(atob(code.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  const dec = new TextDecoder();
+  let json = '', part;
+  while(!(part = await reader.read()).done){
+    json += dec.decode(part.value, { stream:true });
+    if(json.length > 1e6) throw Error('too big');
+  }
+  const [version, title, left, right, qs] = JSON.parse(json);
+  const text = s => { if(typeof s !== 'string' || !s.trim() || s.length > MAX_TEXT) throw Error('bad text'); return s; };
+  const size = (a, min, max) => { if(!Array.isArray(a) || a.length < min || a.length > max) throw Error('bad list'); return a; };
+  if(version !== 1) throw Error('bad version');
+  return { title:text(title), left:text(left), right:text(right), questions:size(qs, 1, MAX_Q).map(([q, answers]) => ({
+    text:text(q), answers:size(answers, 2, MAX_A).map(([a, w]) => {
+      if(!Number.isInteger(w) || w < -5 || w > 5) throw Error('bad weight');
+      return { text:text(a), w };
+    }) })) };
+}
+
+async function open(){
+  const code = location.hash.slice(1);
+  if(!code) return home();
+  if(code === 'example') return take(EXAMPLE_TEST, null);
+  let t;
+  try{ t = await unpack(code); }
+  catch(e){
+    return page(h('h1', null, 'This link doesn’t work'),
+      h('p', null, 'Part of it may have been cut off. Ask your friend to send the whole link again.'),
+      btn('Make your own test', home));
+  }
+  take(t, null);
+}
+window.addEventListener('hashchange', open);
+open();
+</script>
+</body>
+</html>
