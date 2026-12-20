@@ -22,6 +22,7 @@
   h1{font-size:26px; line-height:1.2; margin:0 0 12px;}
   h2{font-size:18px; margin:32px 0 10px;}
   h1:focus{outline:none;}
+  h1, .choice, .counted{white-space:pre-line;}
   p{margin:0 0 14px;}
   .dim{color:var(--text-dim);}
   a{color:var(--text-dim);}
@@ -62,7 +63,7 @@
 <main id="app"></main>
 <script src="example.js"></script>
 <script>
-const KEY = 'testMakerTests', MAX_Q = 100, MAX_A = 10, MAX_TEXT = 400;
+const KEY = 'testMakerTests', MAX_Q = 100, MAX_A = 10, MAX_TEXT = 2000;
 const app = document.getElementById('app');
 
 // Test: { id, title, left, right, questions:[{ text, answers:[{ text, w }] }] }
@@ -165,7 +166,7 @@ function edit(t){
       ...q.answers.map((a, ai) => {
         const out = h('output', null, signed(a.w));
         return h('div', { className:'answer' },
-          field(`Answer ${ai + 1}`, a, 'text'),
+          field(`Answer ${ai + 1}`, a, 'text', { tag:'textarea' }),
           h('div', { className:'weight' },
             h('span', null, leftOf(t)),
             h('input', { type:'range', min:-5, max:5, step:1, value:a.w, 'aria-label':`Weight of answer ${ai + 1}`,
@@ -207,10 +208,10 @@ function edit(t){
   const redraw = () => draw();
   page(
     h('h1', null, 'Edit test'),
-    field('Test name', t, 'title', { max:80, placeholder:'Untitled test' }),
+    field('Test name', t, 'title', { max:200, placeholder:'Untitled test' }),
     h('div', { className:'two' },
-      field('−5 end', t, 'left', { max:30, placeholder:'Left', after:redraw }),
-      field('+5 end', t, 'right', { max:30, placeholder:'Right', after:redraw })),
+      field('−5 end', t, 'left', { max:60, placeholder:'Left', after:redraw }),
+      field('+5 end', t, 'right', { max:60, placeholder:'Right', after:redraw })),
     h('h2', null, 'Questions'),
     list, addBtn,
     h('h2', null, 'Finish'),
@@ -288,7 +289,7 @@ async function unpack(code){
   let json = '', part;
   while(!(part = await reader.read()).done){
     json += dec.decode(part.value, { stream:true });
-    if(json.length > 1e6) throw Error('too big');
+    if(json.length > 3e6) throw Error('too big');
   }
   const [version, title, left, right, qs] = JSON.parse(json);
   const text = s => { if(typeof s !== 'string' || !s.trim() || s.length > MAX_TEXT) throw Error('bad text'); return s; };
